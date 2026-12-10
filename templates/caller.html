@@ -36,13 +36,12 @@
     <fieldset>
       <legend>Comp Builder</legend>
       <div id="slots">
-        <div class="slot-row">
-          <img class="slot-icon" src="https://render.albiononline.com/v1/item/{{ weapons[0].item_id }}.png?size=64" alt="{{ weapons[0].name }}" width="40" height="40" style="vertical-align:middle" onerror="this.style.display='none'">
-          <select name="slot_weapon" class="slot-weapon-select">
-            {% for w in weapons %}
-              <option value="{{ w.name }}" data-icon="https://render.albiononline.com/v1/item/{{ w.item_id }}.png?size=64">{{ w.name }}</option>
-            {% endfor %}
-          </select>
+        <div class="slot-row weapon-picker" style="display:flex;gap:0.5rem;align-items:center">
+          <img class="slot-icon weapon-icon" alt="" width="40" height="40" style="vertical-align:middle;display:none" onerror="this.style.display='none'">
+          <div style="position:relative;flex:1">
+            <input type="text" name="slot_weapon" class="weapon-search" value="" placeholder="Search weapons…" autocomplete="off" required>
+            <div class="weapon-suggestions" hidden style="position:absolute;left:0;right:0;top:100%;z-index:1000;background:var(--pico-background-color);border:1px solid var(--pico-muted-border-color);border-radius:0.25rem;overflow:hidden;box-shadow:0 0.5rem 1rem rgba(0,0,0,0.25)"></div>
+          </div>
           <button type="button" class="remove-slot secondary">Remove</button>
         </div>
       </div>
@@ -98,26 +97,24 @@
   </ul>
 </section>
 
+{% include "partials/weapon_search_js.html" %}
 <script>
   const PRESETS = {{ presets|tojson }};
   const WEAPONS = {{ weapons|tojson }};
   const slotsEl = document.getElementById('slots');
 
-  function syncSlotIcon(sel) {
-    const row = sel.closest('.slot-row');
-    const img = row ? row.querySelector('.slot-icon') : null;
-    const opt = sel.options[sel.selectedIndex];
-    if (img && opt && opt.dataset.icon) {
-      img.src = opt.dataset.icon;
-      img.alt = opt.value;
-      img.style.display = '';
-    }
+  // Canonical (picked) weapon names currently in the builder, in slot order.
+  // Partial typed text is excluded — it only joins the comp once picked/canonical.
+  function currentSlotWeapons() {
+    return [...slotsEl.querySelectorAll('input[name="slot_weapon"]')]
+      .map(s => s.value.trim())
+      .filter(name => WEAPONS.some(w => w.name === name));
   }
 
   function renderCompPreview() {
     const preview = document.getElementById('comp-preview');
     const countEl = document.getElementById('comp-preview-count');
-    const values = [...slotsEl.querySelectorAll('select[name="slot_weapon"]')].map(s => s.value).filter(Boolean);
+    const values = currentSlotWeapons();
     const groups = new Map();
     values.forEach(name => {
       const w = WEAPONS.find(x => x.name === name);
@@ -150,31 +147,38 @@
 
   function slotRow(weapon) {
     const div = document.createElement('div');
-    div.className = 'slot-row';
+    div.className = 'slot-row weapon-picker';
+    div.style.cssText = 'display:flex;gap:0.5rem;align-items:center';
     const img = document.createElement('img');
-    img.className = 'slot-icon';
+    img.className = 'slot-icon weapon-icon';
+    img.alt = weapon || '';
     img.width = 40; img.height = 40;
-    img.style.verticalAlign = 'middle';
+    img.style.cssText = 'vertical-align:middle;display:none';
     img.onerror = () => { img.style.display = 'none'; };
-    const sel = document.createElement('select');
-    sel.name = 'slot_weapon';
-    sel.className = 'slot-weapon-select';
-    WEAPONS.forEach(w => {
-      const opt = document.createElement('option');
-      opt.value = w.name;
-      opt.textContent = w.name;
-      opt.dataset.icon = `https://render.albiononline.com/v1/item/${w.item_id}.png?size=64`;
-      if (w.name === weapon) opt.selected = true;
-      sel.appendChild(opt);
-    });
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'position:relative;flex:1';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.name = 'slot_weapon';
+    input.className = 'weapon-search';
+    input.placeholder = 'Search weapons…';
+    input.autocomplete = 'off';
+    input.required = true;
+    if (weapon) input.value = weapon;
+    const box = document.createElement('div');
+    box.className = 'weapon-suggestions';
+    box.hidden = true;
+    box.style.cssText = 'position:absolute;left:0;right:0;top:100%;z-index:1000;background:var(--pico-background-color);border:1px solid var(--pico-muted-border-color);border-radius:0.25rem;overflow:hidden;box-shadow:0 0.5rem 1rem rgba(0,0,0,0.25)';
+    wrap.appendChild(input);
+    wrap.appendChild(box);
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'remove-slot secondary';
     btn.textContent = 'Remove';
     div.appendChild(img);
-    div.appendChild(sel);
+    div.appendChild(wrap);
     div.appendChild(btn);
-    syncSlotIcon(sel);
+    if (window.weaponSearch) window.weaponSearch.syncIcon(input);
     return div;
   }
 
@@ -191,12 +195,12 @@
     }
   });
 
-  slotsEl.addEventListener('change', (e) => {
-    if (e.target.classList.contains('slot-weapon-select')) {
-      syncSlotIcon(e.target);
-      renderCompPreview();
-    }
+  // Typing/picking updates the preview (shared autocomplete dispatches
+  // `weapon-selected` on a pick; plain `input` covers edits/clears).
+  slotsEl.addEventListener('input', (e) => {
+    if (e.target.classList.contains('weapon-search')) renderCompPreview();
   });
+  slotsEl.addEventListener('weapon-selected', () => renderCompPreview());
 
   document.getElementById('preset_id').addEventListener('change', (e) => {
     const preset = PRESETS.find(p => String(p.id) === e.target.value);
@@ -211,12 +215,10 @@
   });
 
   document.getElementById('save-preset-form').addEventListener('submit', () => {
-    const values = [...slotsEl.querySelectorAll('select[name="slot_weapon"]')].map(s => s.value);
-    document.getElementById('slots_json').value = JSON.stringify(values);
+    document.getElementById('slots_json').value = JSON.stringify(currentSlotWeapons());
   });
 
-  // Initial server-rendered slot: sync its icon + paint the preview.
-  slotsEl.querySelectorAll('.slot-weapon-select').forEach(syncSlotIcon);
+  // Initial state: shared autocomplete already synced icons on load; paint preview.
   renderCompPreview();
 </script>
 {% endblock %}

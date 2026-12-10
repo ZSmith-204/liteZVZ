@@ -51,12 +51,13 @@
       {% for slot in event.roster %}
         <form class="slot-control" hx-post="/event/{{ event.id }}/slot/{{ slot.slot_idx }}" hx-target="#roster" hx-swap="outerHTML">
           <label>Slot {{ slot.slot_idx + 1 }}:
-            <img id="slot-icon-{{ slot.slot_idx }}" src="{{ slot.icon_url }}" alt="{{ slot.weapon }}" width="32" height="32" style="vertical-align:middle" onerror="this.style.display='none'">
-            <select name="weapon_override" class="slot-weapon-select" data-icon-target="slot-icon-{{ slot.slot_idx }}">
-              {% for w in weapons %}
-                <option value="{{ w.name }}" data-icon="https://render.albiononline.com/v1/item/{{ w.item_id }}.png?size=64" {% if slot.weapon == w.name %}selected{% endif %}>{{ w.name }}</option>
-              {% endfor %}
-            </select>
+            <span class="weapon-picker" style="display:inline-flex;gap:0.5rem;align-items:center;position:relative">
+              <img class="weapon-icon" src="{{ slot.icon_url }}" alt="{{ slot.weapon }}" width="32" height="32" style="vertical-align:middle" onerror="this.style.display='none'">
+              <span style="position:relative;display:inline-block">
+                <input type="text" name="weapon_override" class="weapon-search" value="{{ slot.weapon }}" placeholder="Search weapons…" autocomplete="off">
+                <span class="weapon-suggestions" hidden style="position:absolute;left:0;right:0;top:100%;z-index:1000;background:var(--pico-background-color);border:1px solid var(--pico-muted-border-color);border-radius:0.25rem;overflow:hidden;box-shadow:0 0.5rem 1rem rgba(0,0,0,0.25)"></span>
+              </span>
+            </span>
           </label>
           <label>Assign:
             <select name="discord_id">
@@ -75,18 +76,6 @@
     </div>
   </section>
 
-  <script>
-    document.querySelectorAll('.slot-weapon-select').forEach((sel) => {
-      sel.addEventListener('change', () => {
-        const img = document.getElementById(sel.dataset.iconTarget);
-        const opt = sel.options[sel.selectedIndex];
-        if (img && opt && opt.dataset.icon) {
-          img.src = opt.dataset.icon;
-          img.alt = opt.value;
-          img.style.display = '';
-        }
-      });
-    });
-  </script>
+  {% include "partials/weapon_search_js.html" %}
 {% endif %}
 {% endblock %}

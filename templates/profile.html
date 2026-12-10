@@ -1,44 +1,34 @@
 {% extends "base.html" %}
 
+{% macro weapon_picker(field, value) %}
+  <div class="weapon-picker" style="display:flex;gap:0.5rem;align-items:center">
+    <img class="weapon-icon" alt="{{ value or '' }}" width="40" height="40" style="vertical-align:middle{% if not value %};display:none{% endif %}" onerror="this.style.display='none'" {% if value %}src="https://render.albiononline.com/v1/item/{{ value | weapon_item_id }}.png?size=64"{% endif %}>
+    <div style="position:relative;flex:1">
+      <input type="text" name="{{ field }}" class="weapon-search" value="{{ value or '' }}" placeholder="Search weapons…" autocomplete="off" required>
+      <div class="weapon-suggestions" hidden style="position:absolute;left:0;right:0;top:100%;z-index:1000;background:var(--pico-background-color);border:1px solid var(--pico-muted-border-color);border-radius:0.25rem;overflow:hidden;box-shadow:0 0.5rem 1rem rgba(0,0,0,0.25)"></div>
+    </div>
+  </div>
+{% endmacro %}
+
 {% block title %}Profile{% endblock %}
 
 {% block content %}
 <section>
   <h2>My Builds</h2>
-  <p>Select your top 3 weapons. Shot callers use these to auto-fill rosters.</p>
+  <p>Search for your top 3 weapons (pick from the suggestions). Shot callers use these to auto-fill rosters.</p>
+  <p><small>Type to search — at most 3 suggestions are shown. Use ↑/↓ and Enter, or click a suggestion.</small></p>
 
   <div id="toast"></div>
 
   <form hx-post="/profile/save" hx-target="#toast" hx-swap="innerHTML">
     <label>1st Choice</label>
-    <div class="weapon-pick">
-      <img id="icon-choice_1" alt="" width="40" height="40" style="vertical-align:middle" onerror="this.style.display='none'" {% if builds and builds.choice_1 %}src="https://render.albiononline.com/v1/item/{{ builds.choice_1 | weapon_item_id }}.png?size=64"{% endif %}>
-      <select name="choice_1" class="weapon-select" data-icon-target="icon-choice_1" required>
-        {% for w in weapons %}
-          <option value="{{ w.name }}" data-icon="https://render.albiononline.com/v1/item/{{ w.item_id }}.png?size=64" {% if builds and builds.choice_1 == w.name %}selected{% endif %}>{{ w.name }}</option>
-        {% endfor %}
-      </select>
-    </div>
+    {{ weapon_picker('choice_1', builds.choice_1 if builds else none) }}
 
     <label>2nd Choice</label>
-    <div class="weapon-pick">
-      <img id="icon-choice_2" alt="" width="40" height="40" style="vertical-align:middle" onerror="this.style.display='none'" {% if builds and builds.choice_2 %}src="https://render.albiononline.com/v1/item/{{ builds.choice_2 | weapon_item_id }}.png?size=64"{% endif %}>
-      <select name="choice_2" class="weapon-select" data-icon-target="icon-choice_2" required>
-        {% for w in weapons %}
-          <option value="{{ w.name }}" data-icon="https://render.albiononline.com/v1/item/{{ w.item_id }}.png?size=64" {% if builds and builds.choice_2 == w.name %}selected{% endif %}>{{ w.name }}</option>
-        {% endfor %}
-      </select>
-    </div>
+    {{ weapon_picker('choice_2', builds.choice_2 if builds else none) }}
 
     <label>3rd Choice</label>
-    <div class="weapon-pick">
-      <img id="icon-choice_3" alt="" width="40" height="40" style="vertical-align:middle" onerror="this.style.display='none'" {% if builds and builds.choice_3 %}src="https://render.albiononline.com/v1/item/{{ builds.choice_3 | weapon_item_id }}.png?size=64"{% endif %}>
-      <select name="choice_3" class="weapon-select" data-icon-target="icon-choice_3" required>
-        {% for w in weapons %}
-          <option value="{{ w.name }}" data-icon="https://render.albiononline.com/v1/item/{{ w.item_id }}.png?size=64" {% if builds and builds.choice_3 == w.name %}selected{% endif %}>{{ w.name }}</option>
-        {% endfor %}
-      </select>
-    </div>
+    {{ weapon_picker('choice_3', builds.choice_3 if builds else none) }}
 
     <div class="group">
       <button type="submit">Save Builds</button>
@@ -52,19 +42,5 @@
   {% endif %}
 </section>
 
-<script>
-  function syncIcon(select) {
-    const img = document.getElementById(select.dataset.iconTarget);
-    const opt = select.options[select.selectedIndex];
-    if (img && opt && opt.dataset.icon) {
-      img.src = opt.dataset.icon;
-      img.alt = opt.value;
-      img.style.display = '';
-    }
-  }
-  document.querySelectorAll('.weapon-select').forEach((sel) => {
-    syncIcon(sel);
-    sel.addEventListener('change', () => syncIcon(sel));
-  });
-</script>
+{% include "partials/weapon_search_js.html" %}
 {% endblock %}

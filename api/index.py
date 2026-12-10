@@ -118,6 +118,23 @@ def get_event_by_id(event_id: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+def _canonical_weapon_name(name: Any) -> Optional[str]:
+    """Canonical catalog weapon name for user-submitted text, or None if unknown.
+
+    Accepts case-insensitive exact names and legacy aliases (see
+    weapons.LEGACY_WEAPON_ALIASES). Weapon pickers are now search inputs, so
+    every endpoint receiving a weapon must canonicalise through here.
+    """
+    if not name or not str(name).strip():
+        return None
+    try:
+        from weapons import get_weapon
+        entry = get_weapon(str(name).strip())
+    except Exception:
+        return None
+    return entry["name"] if entry else None
+
+
 def _build_choice_rank(builds: Optional[Dict[str, Any]], weapon: str) -> Optional[int]:
     """Rank (1/2/3) of `weapon` in a builds dict, or None (case-insensitive)."""
     if not builds or not weapon:
@@ -391,23 +408,26 @@ async def profile_save(request: Request, user: Optional[Dict[str, Any]] = Depend
     if not user:
         return RedirectResponse(url="/?next=/profile", status_code=status.HTTP_307_TEMPORARY_REDIRECT)
     form = await request.form()
-    choice_1 = form.get("choice_1")
-    choice_2 = form.get("choice_2")
-    choice_3 = form.get("choice_3")
-
-    # Save to Supabase
-    discord_id = user["discord_id"]
-    try:
-        # Service-role client: writes bypass RLS (anon key is read-only here).
-        supabase_admin.table("player_builds").upsert({
-            "discord_id": discord_id,
-            "choice_1": choice_1,
-            "choice_2": choice_2,
-            "choice_3": choice_3,
-        }).execute()
-        flash = "Builds saved!"
-    except Exception as exc:
-        flash = f"Save failed: {exc}"
+    # Search inputs: canonicalise to catalog names; reject partial/unknown text.
+    raw_choices = [form.get("choice_1"), form.get("choice_2"), form.get("choice_3")]
+    choices = [_canonical_weapon_name(c) for c in raw_choices]
+    if any(raw and canon is None for raw, canon in zip(raw_choices, choices)):
+        flash = "Save failed: choose weapons from the search suggestions."
+    else:
+        choice_1, choice_2, choice_3 = choices
+        # Save to Supabase
+        discord_id = user["discord_id"]
+        try:
+            # Service-role client: writes bypass RLS (anon key is read-only here).
+            supabase_admin.table("player_builds").upsert({
+                "discord_id": discord_id,
+                "choice_1": choice_1,
+                "choice_2": choice_2,
+                "choice_3": choice_3,
+            }).execute()
+            flash = "Builds saved!"
+        except Exception as exc:
+            flash = f"Save failed: {exc}"
 
     # Redirect back with flash message (HTMX expects fragment if HX-Request)
     next_url = request.query_params.get("next", "/profile")
@@ -530,7 +550,10 @@ async def event_slot(request: Request, event_id: str, slot_idx: int,
     for slot in roster:
         if slot.get("slot_idx") == slot_idx:
             if form.get("weapon_override"):
-                slot["weapon"] = form["weapon_override"]
+                # Search input: only accept canonical catalog names (ignore partial text).
+                canonical = _canonical_weapon_name(form["weapon_override"])
+                if canonical:
+                    slot["weapon"] = canonical
             if "discord_id" in form:
                 slot["discord_id"] = form.get("discord_id") or None
             slot["locked"] = form.get("locked") in ("on", "true", "True", True)
@@ -606,6 +629,8 @@ async def caller_create(request: Request,
                 slot_weapons = _slot_names(resp.data[0].get("slots"))
         except Exception:
             pass
+    # Search inputs (and preset names): keep only canonical catalog weapons.
+    slot_weapons = [c for c in (_canonical_weapon_name(v) for v in slot_weapons) if c]
     if not title or not form.get("mass_time") or not slot_weapons:
         raise HTTPException(status_code=400,
                             detail="Title, mass-up time, and at least one slot are required.")

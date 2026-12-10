@@ -140,6 +140,50 @@ def test_caller_page_has_comp_builder_preview_and_recent_comp():
                         "roster": [{"weapon": "Heavy Mace"}, {"weapon": "Hallowfall"}]}],
     )
     assert "Intended comp preview" in html and 'id="comp-preview"' in html
-    assert "slot-weapon-select" in html
-    assert _icon(WEAPON_CATALOG[0]["item_id"]) in html  # per-slot builder icon
+    assert 'name="slot_weapon"' in html and "weapon-search" in html  # search input, not a <select>
+    assert '<select name="slot_weapon"' not in html
+    assert "MAX_SUGGESTIONS = 3" in html and ".slice(0, MAX_SUGGESTIONS)" in html  # top-3 autocomplete
+    assert "render.albiononline.com/v1/item/" in html
     assert "2-slot comp" in html and "Heavy Mace" in html  # recent event shows its intended comp
+
+
+def test_canonical_weapon_name_from_search_text():
+    assert _mod._canonical_weapon_name("Heavy Mace") == "Heavy Mace"
+    assert _mod._canonical_weapon_name("  heavy mace ") == "Heavy Mace"
+    assert _mod._canonical_weapon_name("Locus") == "Malevolent Locus"  # legacy alias
+    assert _mod._canonical_weapon_name("Heavy") is None  # partial text is not a weapon
+    assert _mod._canonical_weapon_name("") is None
+    assert _mod._canonical_weapon_name(None) is None
+
+
+def test_profile_page_uses_weapon_search_inputs():
+    from weapons import WEAPON_CATALOG
+    html = _mod.templates.get_template("profile.html").render(
+        user={"discord_id": "u1", "username": "U", "is_shotcaller": False},
+        flash=None, weapons=WEAPON_CATALOG,
+        builds={"choice_1": "Heavy Mace", "choice_2": None, "choice_3": "Hallowfall"},
+    )
+    for field in ("choice_1", "choice_2", "choice_3"):
+        assert f'name="{field}"' in html and "weapon-search" in html
+        assert f'<select name="{field}"' not in html
+    assert "MAX_SUGGESTIONS = 3" in html
+    assert _icon("T4_2H_MACE") in html  # saved 1st choice icon pre-filled
+
+
+def test_event_page_slot_overrides_use_weapon_search():
+    from weapons import WEAPON_CATALOG
+    roster = [{"slot_idx": 0, "weapon": "Heavy Mace", "item_id": "T4_2H_MACE",
+               "icon_url": _icon("T4_2H_MACE"), "discord_id": None, "locked": False,
+               "assigned_username": None, "choice_rank": None,
+               "viewer_is_assigned": False, "viewer_choice_rank": None}]
+    event = {"id": TEST_EVENT_ID, "title": "Brawl", "mass_time_iso": "", "description": None,
+             "roster": roster, "bench": [], "signed_players": [], "signed_up_discord_ids": []}
+    event.update(_mod._summarize_comp(roster))
+    html = _mod.templates.get_template("event.html").render(
+        user={"discord_id": "c1", "username": "C", "is_shotcaller": True, "has_builds": True},
+        flash=None, weapons=WEAPON_CATALOG, event=event,
+    )
+    assert 'name="weapon_override"' in html and "weapon-search" in html
+    assert '<select name="weapon_override"' not in html
+    assert 'name="discord_id"' in html  # player assignment remains a dropdown
+    assert "MAX_SUGGESTIONS = 3" in html
