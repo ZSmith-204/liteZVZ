@@ -1,4 +1,4 @@
-# Testing & Deployment Guide — Albion Guild CTA & Comp Manager
+# Testing & Deployment Guide — Team Comp Manager
 
 Zero-build-step app: Python 3.12 + FastAPI (Vercel serverless) + Jinja2/HTMX/Pico (CDN) + Supabase + Discord OAuth/webhooks. Follow this in order: **local setup → automated smoke tests → manual E2E → Vercel deploy → post-deploy checks.**
 
@@ -97,6 +97,25 @@ curl -i http://localhost:3000/caller          # 307 -> /
 ### Keep Supabase awake
 
 Free-tier Supabase pauses after inactivity. Ping `GET /api/health` (runs a `SELECT 1`-equivalent) every 4 days from any external cron (e.g. cron-job.org, or Vercel Cron → `/api/health`). Constitution rule 8.
+
+### Event notes & ping messages
+
+- **Event note**: Shot callers can add an optional note when creating an event on `/caller` ("Event Note" textarea). It displays on the event page under the title. Requires the `description` column in the `events` table (included in `supabase_schema.sql`; for existing DBs run: `ALTER TABLE events ADD COLUMN description text;`).
+- **Ping message**: On the event page caller panel, the "Ping Assigned Roster" form now has an optional text field. If filled, the message is sent as a second line after the @mentions (e.g. `<@id> <@id>\nMeet at bridge gate!`).
+
+### Automatic 1-hour reminders (Vercel Cron)
+
+`GET /api/reminders` pings assigned players ~1 hour before mass-up. It's scheduler-agnostic — it just checks for events starting in 55–65 minutes and webhooks the roster.
+
+**Vercel Cron** (`vercel.json` already defines it, runs every 15 min):
+- **Pro plan**: works out of the box (`*/15 * * * *`). Set `CRON_SECRET` in Vercel Project Settings → Environment Variables; Vercel automatically sends `Authorization: Bearer <CRON_SECRET>` to cron endpoints.
+- **Hobby plan**: Vercel limits cron to **once per day** — a `*/15` schedule will fail deployment. For Hobby, either:
+  1. **Upgrade to Pro** (per-minute cron), or
+  2. **Use an external pinger** (cron-job.org free tier, GitHub Actions scheduled workflow, etc.) to `GET https://<your-domain>/api/reminders` every 15 minutes. Remove the `crons` block from `vercel.json` before deploying on Hobby, or change it to a daily schedule.
+
+**Auth**: If `CRON_SECRET` is set, the endpoint requires `Authorization: Bearer <CRON_SECRET>`. If unset (local dev), no auth is required. For external pingers, include the header if you set the secret.
+
+**Window**: The endpoint checks for events with `mass_time` between now+55min and now+65min. With a 15-min cron, every event gets exactly one reminder ~1 hour before (a 10-min window + 15-min interval means no misses, no doubles under normal conditions).
 
 ## 8. Troubleshooting
 

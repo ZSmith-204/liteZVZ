@@ -114,6 +114,7 @@
           <small>Keeps current assignments; fills remaining OPEN slots from the bench.</small>
         </form>
         <form hx-post="/event/{{ event.id }}/ping" hx-target="#ping-notification" hx-swap="afterend" method="post">
+          <input type="text" name="message" placeholder="Optional message to include…" maxlength="500" style="flex:1;min-width:200px" aria-label="Ping message">
           <button type="submit">Ping Assigned Roster</button>
         </form>
         <div id="ping-notification"></div>

@@ -1,4 +1,4 @@
--- Albion Comp Manager - Supabase schema
+-- Team Comp Manager - Supabase schema
 -- Source: spec.md section 4 (Database Schema)
 -- Includes RLS policies (directory structure notes "Database tables and RLS policies")
 
@@ -32,6 +32,7 @@ create table comp_presets (
 create table events (
   id uuid primary key default gen_random_uuid(),
   title text not null,
+  description text,
   mass_time timestamptz not null,
   created_by text references players(discord_id),
   roster jsonb not null, -- list of dicts: {"slot_idx": 0, "weapon": "...", "discord_id": null, "locked": false}

@@ -35,6 +35,8 @@ def test_landing_shows_discord_signin():
     r = client.get("/")
     assert r.status_code == 200
     assert "Sign in with Discord" in r.text
+    assert "Team Comp Manager" in r.text  # current name (header, title, footer, hero)
+    assert "Albion Guild CTA" not in r.text and "Albion CTA" not in r.text  # old branding gone
 
 
 def test_profile_requires_login():
@@ -299,3 +301,71 @@ def test_roster_partial_shows_flex_badge_and_counts():
     html = _mod.templates.get_template("partials/roster.html").render(event=event)
     assert "FLEX" in html and "not in your top 3" in html
     assert "1 flex" in html
+
+
+def test_event_page_shows_note_and_ping_message_field():
+    """Event note (description) displays; ping form has optional message field."""
+    from weapons import WEAPON_CATALOG
+    roster = [{"slot_idx": 0, "weapon": "Heavy Mace", "item_id": "T4_2H_MACE",
+               "icon_url": _icon("T4_2H_MACE"), "discord_id": None, "locked": False,
+               "assigned_username": None, "choice_rank": None,
+               "viewer_is_assigned": False, "viewer_choice_rank": None}]
+    event = {"id": TEST_EVENT_ID, "title": "Brawl", "mass_time_iso": "",
+             "description": "Bring resistance sets!", "roster": roster, "bench": [],
+             "signed_players": [], "signed_up_discord_ids": []}
+    event.update(_mod._summarize_comp(roster))
+    caller = {"discord_id": "c1", "username": "C", "is_shotcaller": True, "has_builds": True}
+    html = _mod.templates.get_template("event.html").render(
+        user=caller, flash=None, event=event, weapons=WEAPON_CATALOG)
+    assert "Bring resistance sets!" in html  # note displayed
+    assert "Description:" in html
+    assert 'name="message"' in html  # optional ping message field
+    assert "Optional message" in html
+
+
+def test_reminders_endpoint_requires_auth_when_secret_set():
+    """GET /api/reminders returns 401 without Bearer token when CRON_SECRET set."""
+    import asyncio
+    original = _mod.CRON_SECRET
+    try:
+        _mod.CRON_SECRET = "test-secret-123"
+        # Mock request without auth header
+        class FakeRequest:
+            headers = {}
+        try:
+            asyncio.run(_mod.event_reminders(FakeRequest()))
+            assert False, "should have raised"
+        except Exception as e:
+            assert "401" in str(e) or "Unauthorized" in str(e)
+    finally:
+        _mod.CRON_SECRET = original
+
+
+def test_reminders_endpoint_no_auth_when_secret_unset():
+    """GET /api/reminders works without auth when CRON_SECRET is empty (local dev)."""
+    import asyncio
+    original = _mod.CRON_SECRET
+    original_sb = _mod.supabase
+    try:
+        _mod.CRON_SECRET = ""
+        # Mock supabase to return no events
+        class FakeResp:
+            data = []
+        class FakeTable:
+            def select(self, *a, **k): return self
+            def gte(self, *a, **k): return self
+            def lte(self, *a, **k): return self
+            def execute(self): return FakeResp()
+        class FakeSB:
+            def table(self, n): return FakeTable()
+        _mod.supabase = FakeSB()
+
+        class FakeRequest:
+            headers = {}
+        result = asyncio.run(_mod.event_reminders(FakeRequest()))
+        assert result["ok"] is True
+        assert result["checked"] == 0
+        assert result["pinged"] == 0
+    finally:
+        _mod.CRON_SECRET = original
+        _mod.supabase = original_sb

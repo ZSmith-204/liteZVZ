@@ -1,5 +1,5 @@
 """
-FastAPI entrypoint for Albion Guild CTA & Comp Manager.
+FastAPI entrypoint for Team Comp Manager.
 Vercel Serverless Function - all traffic routed here via vercel.json.
 """
 import os
@@ -29,6 +29,7 @@ DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
 DISCORD_CLIENT_ID = os.getenv("DISCORD_CLIENT_ID", "")
 DISCORD_CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "")
 DISCORD_REDIRECT_URI = os.getenv("DISCORD_REDIRECT_URI", f"{APP_BASE_URL}/auth/callback")
+CRON_SECRET = os.getenv("CRON_SECRET", "")  # Vercel Cron sends it as Authorization: Bearer <value>
 
 # ---------------------------------------------------------------------------
 # Supabase clients
@@ -79,7 +80,7 @@ except Exception:  # pragma: no cover - weapons.py ships with the app
 # ---------------------------------------------------------------------------
 # FastAPI app
 # ---------------------------------------------------------------------------
-app = FastAPI(title="Albion Guild CTA & Comp Manager")
+app = FastAPI(title="Team Comp Manager")
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -603,12 +604,69 @@ async def event_ping(request: Request, event_id: str,
     mentions = " ".join(f"<@{pid}>" for pid in dict.fromkeys(assigned))
     if not mentions:
         return HTMLResponse("<p>No assigned players to ping.</p>")
+    form = await request.form()
+    message = str(form.get("message") or "").strip()[:500]
+    content = f"{mentions}\n{message}" if message else mentions
     try:
-        code, _ = await post_webhook({"content": mentions})
+        code, _ = await post_webhook({"content": content})
         msg = f"Pinged {len(set(assigned))} assigned player(s) (HTTP {code})."
     except Exception as exc:
         msg = f"Ping failed: {exc}"
     return HTMLResponse(f"<p>{msg}</p>")
+
+
+@app.get("/api/reminders")
+async def event_reminders(request: Request):
+    """Vercel Cron endpoint: ping assigned players 1 hour before event mass-up.
+
+    Scheduler-agnostic: works with Vercel Cron (Pro plan, per-minute) or a free
+    external pinger (cron-job.org, GitHub Actions) on Hobby plan.
+
+    Auth: if CRON_SECRET is set, requires Authorization: Bearer <CRON_SECRET>.
+    Vercel Cron sends this automatically when CRON_SECRET env var is set.
+
+    Logic: fetches events starting in 55-65 minutes, pings assigned roster
+    via webhook with reminder message. Idempotent-ish: window is narrow so
+    duplicate pings only if cron runs twice within 10 min (unlikely).
+    """
+    # Auth check
+    if CRON_SECRET:
+        auth = request.headers.get("Authorization", "")
+        if auth != f"Bearer {CRON_SECRET}":
+            raise HTTPException(status_code=401, detail="Unauthorized")
+
+    from datetime import datetime, timedelta, timezone
+    from discord_webhook import post_webhook
+
+    now = datetime.now(timezone.utc)
+    window_start = now + timedelta(minutes=55)
+    window_end = now + timedelta(minutes=65)
+
+    try:
+        events = _rows(supabase.table("events").select("*")
+                       .gte("mass_time", window_start.isoformat())
+                       .lte("mass_time", window_end.isoformat())
+                       .execute())
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "checked": 0, "pinged": 0}
+
+    pinged_count = 0
+    for event in events:
+        assigned = [s.get("discord_id") for s in (event.get("roster") or []) if s.get("discord_id")]
+        if not assigned:
+            continue
+        mentions = " ".join(f"<@{pid}>" for pid in dict.fromkeys(assigned))
+        title = event.get("title") or "CTA"
+        mass_time = event.get("mass_time") or ""
+        content = f"⏰ **{title}** starts in 1 hour! Mass-up: {mass_time}\n{mentions}"
+        try:
+            await post_webhook({"content": content})
+            pinged_count += 1
+        except Exception:
+            pass  # Continue with other events
+
+    return {"ok": True, "checked": len(events), "pinged": pinged_count,
+            "window": f"{window_start.isoformat()} to {window_end.isoformat()}"}
 
 
 # ---------------------------------------------------------------------------
@@ -672,10 +730,23 @@ async def caller_create(request: Request,
         raise HTTPException(status_code=400, detail="Invalid mass-up time.")
     roster = [{"slot_idx": i, "weapon": w, "discord_id": None, "locked": False}
               for i, w in enumerate(slot_weapons)]
-    resp = supabase_admin.table("events").insert({
+    note = str(form.get("description") or "").strip() or None
+    payload = {
         "title": title, "mass_time": mass_dt.isoformat(),
         "created_by": caller["discord_id"], "roster": roster,
-    }).execute()
+    }
+    if note:
+        payload["description"] = note
+    try:
+        resp = supabase_admin.table("events").insert(payload).execute()
+    except Exception:
+        if not note:
+            raise
+        # Un-migrated DB (no description column yet): create the event anyway
+        # rather than failing. Run the ALTER TABLE in supabase_schema.sql to
+        # start persisting notes.
+        payload.pop("description", None)
+        resp = supabase_admin.table("events").insert(payload).execute()
     if not resp.data:
         raise HTTPException(status_code=500, detail="Failed to create event.")
     event = resp.data[0]

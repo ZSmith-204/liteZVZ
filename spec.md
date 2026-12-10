@@ -1,4 +1,4 @@
-# Project Specification: Albion Guild CTA & Comp Manager
+# Project Specification: Team Comp Manager
 
 ## 1. Project Overview & Goals
 A lightweight, mobile-first web application for Albion Online guilds to manage Call-to-Arms (CTA) signups, automatic party composition slotting, and Discord reminders.
