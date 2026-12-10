@@ -144,6 +144,7 @@ def test_caller_page_has_comp_builder_preview_and_recent_comp():
     assert '<select name="slot_weapon"' not in html
     assert "MAX_SUGGESTIONS = 3" in html and ".slice(0, MAX_SUGGESTIONS)" in html  # top-3 autocomplete
     assert "render.albiononline.com/v1/item/" in html
+    assert "caller-layout" in html and "100dvh" in html  # one-screen dashboard layout
     assert "2-slot comp" in html and "Heavy Mace" in html  # recent event shows its intended comp
 
 
@@ -187,3 +188,114 @@ def test_event_page_slot_overrides_use_weapon_search():
     assert '<select name="weapon_override"' not in html
     assert 'name="discord_id"' in html  # player assignment remains a dropdown
     assert "MAX_SUGGESTIONS = 3" in html
+    assert "caller-panel" in html and "slot-card" in html and "slot-grid" in html  # compact override cards
+    assert "100dvh" in html  # one-screen layout
+
+
+def test_post_webhook_returns_status_and_text(monkeypatch):
+    """Regression: httpx `resp.text` is a property; calling it raised
+    TypeError: 'str' object is not callable (surfaced as 'Ping failed: ...')."""
+    import asyncio
+    import discord_webhook
+
+    captured = {}
+
+    class FakeResp:
+        status_code = 204
+        text = ""  # property-style attribute, like httpx.Response.text
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, data=None, headers=None):
+            captured.update(url=url, data=data, headers=headers)
+            return FakeResp()
+
+    monkeypatch.setattr(discord_webhook, "DISCORD_WEBHOOK_URL",
+                        "https://discord.com/api/webhooks/123/token")
+    monkeypatch.setattr(discord_webhook.httpx, "AsyncClient", FakeAsyncClient)
+
+    status, text = asyncio.run(discord_webhook.post_webhook({"content": "<@42>"}))
+    assert (status, text) == (204, "")
+    assert captured["url"] == "https://discord.com/api/webhooks/123/token"
+    assert b"<@42>" in captured["data"]
+
+
+def _flex_roster():
+    return [
+        {"slot_idx": 0, "weapon": "Heavy Mace", "discord_id": None, "locked": False},
+        {"slot_idx": 1, "weapon": "Hallowfall", "discord_id": None, "locked": False},
+    ]
+
+
+def _flex_builds():
+    return {
+        "a": {"choice_1": "Heavy Mace", "choice_2": None, "choice_3": None},
+        # Neither of B's top 3 is in this comp at all.
+        "b": {"choice_1": "Malevolent Locus", "choice_2": "Broadsword", "choice_3": "Longbow"},
+    }
+
+
+def test_autofill_flex_assigns_player_with_no_top3_match():
+    from autofill import AutofillEngine
+    result = AutofillEngine({}).run(_flex_roster(), ["a", "b"], _flex_builds())
+    by_idx = {a["slot_idx"]: a for a in result.assignments}
+    assert by_idx[0]["discord_id"] == "a" and by_idx[0]["choice_rank"] == 1 and by_idx[0]["flex"] is False
+    assert by_idx[1]["discord_id"] == "b" and by_idx[1]["choice_rank"] is None and by_idx[1]["flex"] is True
+    assert result.open_slots == [] and result.flex_slots == [1]
+
+
+def test_autofill_without_flex_leaves_slot_open():
+    from autofill import AutofillEngine
+    result = AutofillEngine({}).run(_flex_roster(), ["a", "b"], _flex_builds(), allow_flex=False)
+    by_idx = {a["slot_idx"]: a for a in result.assignments}
+    assert by_idx[1]["discord_id"] is None and by_idx[1]["flex"] is False
+    assert result.open_slots == [1] and result.flex_slots == []
+    assert "b" not in {a["discord_id"] for a in result.assignments}  # B stays on the bench
+
+
+def test_autofill_flex_preserve_assigned_keeps_existing_assignments():
+    from autofill import AutofillEngine
+    roster = [
+        {"slot_idx": 0, "weapon": "Heavy Mace", "discord_id": "a", "locked": False},
+        {"slot_idx": 1, "weapon": "Hallowfall", "discord_id": None, "locked": False},
+    ]
+    builds = {
+        "a": {"choice_1": None, "choice_2": "Heavy Mace", "choice_3": None},
+        "b": {"choice_1": "Heavy Mace", "choice_2": None, "choice_3": None},
+    }
+    # B would win slot 0 on preference/attendance in a normal run; preserve mode must not reshuffle A off it.
+    result = AutofillEngine({"a": 0, "b": 99}).run(roster, ["a", "b"], builds, preserve_assigned=True)
+    by_idx = {a["slot_idx"]: a for a in result.assignments}
+    assert by_idx[0]["discord_id"] == "a" and by_idx[0]["choice_rank"] == 2 and by_idx[0]["flex"] is False
+    assert by_idx[1]["discord_id"] == "b" and by_idx[1]["flex"] is True
+    assert result.flex_slots == [1]
+
+
+def test_autofill_options_parsing():
+    assert _mod._autofill_options({}) == (True, False)  # old/direct callers default flex on
+    assert _mod._autofill_options({"flex_toggle": "1", "allow_flex": "on"}) == (True, False)
+    assert _mod._autofill_options({"flex_toggle": "1"}) == (False, False)  # unchecked checkbox
+    assert _mod._autofill_options({"mode": "flex_fill"}) == (True, True)
+
+
+def test_roster_partial_shows_flex_badge_and_counts():
+    roster = [
+        {"slot_idx": 0, "weapon": "Heavy Mace", "item_id": "T4_2H_MACE", "icon_url": _icon("T4_2H_MACE"),
+         "discord_id": "me", "locked": False, "assigned_username": "Me", "choice_rank": None,
+         "flex": True, "is_flex": True, "viewer_is_assigned": True, "viewer_choice_rank": None},
+    ]
+    event = {"roster": roster, "bench": []}
+    event.update(_mod._summarize_comp(roster, viewer_discord_id="me"))
+    assert event["comp_flex"] == 1 and event["comp_summary"][0]["flex"] == 1
+    assert event["viewer_flex_weapons"] == ["Heavy Mace"]
+    html = _mod.templates.get_template("partials/roster.html").render(event=event)
+    assert "FLEX" in html and "not in your top 3" in html
+    assert "1 flex" in html

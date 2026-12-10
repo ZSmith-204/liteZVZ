@@ -2,80 +2,155 @@
 
 {% block title %}{{ event.title }}{% endblock %}
 
+{% block extra_head %}
+<style>
+  /* Event page: one-screen layout. Players get a single compact panel;
+     shot callers get the main panel + a caller panel with slot cards. */
+  .event-page .event-layout{display:grid;gap:1rem;grid-template-columns:1fr;align-items:start}
+  .event-panel{border:1px solid var(--pico-muted-border-color);border-radius:.5rem;padding:.85rem 1rem;background:var(--pico-card-background-color,var(--pico-background-color))}
+  .event-head{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1rem;margin-bottom:.3rem}
+  .event-head h2{margin:0;font-size:1.4rem}
+  .event-head .mass{margin:0;font-size:.95rem}
+  .event-head #member-action{margin-left:auto}
+  .event-head #member-action button,.event-head #member-action .button{padding:.4rem .9rem;margin:0}
+  .event-head #member-action p{margin:0}
+  .event-desc{margin:.1rem 0 .4rem;font-size:.95rem}
+  /* Compact intended-comp strip + roster table */
+  .event-page #roster h3{margin:.45rem 0 .35rem;font-size:1.05rem}
+  .event-page #roster p{margin:.2rem 0 .5rem}
+  .event-page #roster figure{width:4.6rem!important}
+  .event-page #roster figure img{width:32px!important;height:32px!important}
+  .event-page #roster figcaption{font-size:.8rem;line-height:1.15;overflow-wrap:anywhere}
+  .event-page #roster table{font-size:.9rem;margin-bottom:.5rem}
+  .event-page #roster th,.event-page #roster td{padding:.3rem .5rem}
+  .event-page #roster td img{width:24px!important;height:24px!important}
+  .event-page #roster ul{columns:2;margin:.2rem 0}
+  .event-page #roster li{margin-bottom:.15rem;break-inside:avoid}
+  /* Caller panel + actions */
+  .caller-panel h3{margin:.1rem 0 .5rem;font-size:1.1rem}
+  .caller-actions{display:grid;gap:.45rem;margin-bottom:.75rem}
+  .caller-actions form{display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;margin:0}
+  .caller-actions button{padding:.45rem .8rem;margin:0;font-size:.95rem;width:auto}
+  .caller-actions label{margin:0;font-size:.9rem}
+  .caller-actions small{flex-basis:100%;font-size:.85rem}
+  #ping-notification p{margin:.2rem 0;font-size:.9rem}
+  /* Per-slot override cards (was: one stacked form per slot) */
+  .slot-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:.5rem}
+  .slot-card{position:relative;border:1px solid var(--pico-muted-border-color);border-radius:.4rem;padding:.5rem;margin:0;background:var(--pico-card-background-color,var(--pico-background-color))}
+  .slot-card:focus-within{z-index:20}
+  .slot-card-head{display:flex;align-items:center;gap:.5rem;margin-bottom:.4rem}
+  .slot-num{font-weight:700}
+  .slot-lock{margin:0 0 0 auto;font-size:.85rem;display:flex;gap:.3rem;align-items:center}
+  .slot-lock input{margin:0}
+  .slot-save{padding:.25rem .6rem!important;margin:0!important;font-size:.85rem;width:auto}
+  .slot-card .weapon-picker{display:flex;gap:.4rem;align-items:center;margin-bottom:.4rem}
+  .slot-card .weapon-icon{width:28px;height:28px;flex:0 0 auto}
+  .slot-card .weapon-search,.slot-card select{margin:0;padding:.38rem .5rem;font-size:.92rem}
+  .slot-assign{width:100%}
+  @media (min-width:1024px){
+    body:has(.event-page) footer{display:none}
+    body:has(.event-page) main.container{padding-top:.75rem;padding-bottom:.5rem}
+    .event-page .event-layout{height:calc(100dvh - 7rem);min-height:0;align-items:stretch}
+    .event-page--caller .event-layout{grid-template-columns:minmax(0,1.45fr) minmax(350px,1fr)}
+    .event-panel{overflow-y:auto;min-height:0}
+  }
+  @media (max-width:640px){
+    .slot-grid{grid-template-columns:1fr}
+    .event-page #roster ul{columns:1}
+  }
+</style>
+{% endblock %}
+
 {% block content %}
-<section>
-  <h2>{{ event.title }}</h2>
+<div class="event-page{% if user.is_shotcaller %} event-page--caller{% endif %}">
+  <div class="event-layout">
 
-  <p>
-    Mass-Up Time: <span data-utc-time="{{ event.mass_time_iso }}" class="time-utc"></span>
-    (auto-converted to your local timezone)
-  </p>
-  {% if event.description %}
-    <p><strong>Description:</strong> {{ event.description }}</p>
-  {% endif %}
+    <section class="event-panel event-main">
+      <div class="event-head">
+        <h2>{{ event.title }}</h2>
+        <p class="mass">
+          Mass-Up: <span data-utc-time="{{ event.mass_time_iso }}" class="time-utc"></span>
+        </p>
+        <!-- Member action / Sign Up toggle -->
+        <div id="member-action">
+          {% if user.has_builds and user.discord_id in event.signed_up_discord_ids %}
+            <form hx-post="/event/{{ event.id }}/signup" hx-target="#member-action" hx-swap="innerHTML" style="display:inline">
+              <button type="submit" name="action" value="leave">Leave Event</button>
+            </form>
+          {% elif user.has_builds %}
+            <form hx-post="/event/{{ event.id }}/signup" hx-target="#member-action" hx-swap="innerHTML" style="display:inline">
+              <button type="submit" name="action" value="sign">Sign Up</button>
+            </form>
+          {% else %}
+            <p>
+              <a href="/profile?next={{ event.id }}" class="button">Sign Up</a> — please set your 1st/2nd/3rd weapon choice first.
+            </p>
+          {% endif %}
+        </div>
+      </div>
+      {% if event.description %}
+        <p class="event-desc"><strong>Description:</strong> {{ event.description }}</p>
+      {% endif %}
 
-  <!-- Member action / Sign Up toggle -->
-  <div id="member-action">
-    {% if user.has_builds and user.discord_id in event.signed_up_discord_ids %}
-      <form hx-post="/event/{{ event.id }}/signup" hx-target="#member-action" hx-swap="innerHTML" style="display:inline">
-        <button type="submit" name="action" value="leave">Leave Event</button>
-      </form>
-    {% elif user.has_builds %}
-      <form hx-post="/event/{{ event.id }}/signup" hx-target="#member-action" hx-swap="innerHTML" style="display:inline">
-        <button type="submit" name="action" value="sign">Sign Up</button>
-      </form>
-    {% else %}
-      <p>
-        <a href="/profile?next={{ event.id }}" class="button">Sign Up</a> — please set your 1st/2nd/3rd weapon choice first.
-      </p>
-    {% endif %}
-  </div>
+      <!-- Intended comp + live roster: single partial so HTMX swaps refresh the comp strip too -->
+      {% include "partials/roster.html" %}
+    </section>
 
-  <!-- Intended comp + live roster: single partial so HTMX swaps refresh the comp strip too -->
-  {% include "partials/roster.html" %}
-</section>
+    {% if user.is_shotcaller %}
+    <aside class="event-panel caller-panel">
+      <h3>Caller Controls</h3>
+      <div class="caller-actions">
+        <form hx-post="/event/{{ event.id }}/autofill" hx-target="#roster" hx-swap="outerHTML" method="post">
+          <input type="hidden" name="flex_toggle" value="1">
+          <button type="submit">Auto-Fill Roster</button>
+          <label>
+            <input type="checkbox" name="allow_flex" checked>
+            Flex-fill remaining players into OPEN slots (outside their top 3)
+          </label>
+        </form>
+        <form hx-post="/event/{{ event.id }}/autofill" hx-target="#roster" hx-swap="outerHTML" method="post">
+          <input type="hidden" name="mode" value="flex_fill">
+          <button type="submit" class="secondary">Flex-Fill OPEN Slots Only</button>
+          <small>Keeps current assignments; fills remaining OPEN slots from the bench.</small>
+        </form>
+        <form hx-post="/event/{{ event.id }}/ping" hx-target="#ping-notification" hx-swap="afterend" method="post">
+          <button type="submit">Ping Assigned Roster</button>
+        </form>
+        <div id="ping-notification"></div>
+      </div>
 
-{% if user.is_shotcaller %}
-  <section class="caller-controls">
-    <h3>Caller Controls</h3>
-    <form hx-post="/event/{{ event.id }}/autofill" hx-target="#roster" hx-swap="outerHTML" method="post">
-      <button type="submit">Auto-Fill Roster</button>
-    </form>
-    <form hx-post="/event/{{ event.id }}/ping" hx-target="#ping-notification" hx-swap="afterend" method="post">
-      <button type="submit">Ping Assigned Roster</button>
-    </form>
-    <div id="ping-notification"></div>
-
-    <p>Per-slot overrides and locking:</p>
-    <div>
-      {% for slot in event.roster %}
-        <form class="slot-control" hx-post="/event/{{ event.id }}/slot/{{ slot.slot_idx }}" hx-target="#roster" hx-swap="outerHTML">
-          <label>Slot {{ slot.slot_idx + 1 }}:
-            <span class="weapon-picker" style="display:inline-flex;gap:0.5rem;align-items:center;position:relative">
+      <div class="slot-grid">
+        {% for slot in event.roster %}
+          <form class="slot-control slot-card" hx-post="/event/{{ event.id }}/slot/{{ slot.slot_idx }}" hx-target="#roster" hx-swap="outerHTML">
+            <div class="slot-card-head">
+              <span class="slot-num">#{{ slot.slot_idx + 1 }}</span>
+              {% if slot.is_flex %}<span class="badge flex" title="Assigned a weapon outside their top 3">FLEX</span>{% endif %}
+              <label class="slot-lock">
+                <input type="checkbox" name="locked" {% if slot.locked %}checked{% endif %}> Lock
+              </label>
+              <button type="submit" class="slot-save secondary">Save</button>
+            </div>
+            <span class="weapon-picker" style="display:flex;gap:0.4rem;align-items:center">
               <img class="weapon-icon" src="{{ slot.icon_url }}" alt="{{ slot.weapon }}" width="32" height="32" style="vertical-align:middle" onerror="this.style.display='none'">
-              <span style="position:relative;display:inline-block">
+              <span style="position:relative;flex:1;min-width:0">
                 <input type="text" name="weapon_override" class="weapon-search" value="{{ slot.weapon }}" placeholder="Search weapons…" autocomplete="off">
                 <span class="weapon-suggestions" hidden style="position:absolute;left:0;right:0;top:100%;z-index:1000;background:var(--pico-background-color);border:1px solid var(--pico-muted-border-color);border-radius:0.25rem;overflow:hidden;box-shadow:0 0.5rem 1rem rgba(0,0,0,0.25)"></span>
               </span>
             </span>
-          </label>
-          <label>Assign:
-            <select name="discord_id">
+            <select name="discord_id" class="slot-assign" aria-label="Assign player to slot {{ slot.slot_idx + 1 }}">
               <option value="">OPEN</option>
               {% for p in event.signed_players %}
                 <option value="{{ p.discord_id }}" {% if slot.discord_id == p.discord_id %}selected{% endif %}>{{ p.username }}</option>
               {% endfor %}
             </select>
-          </label>
-          <label>
-            <input type="checkbox" name="locked" {% if slot.locked %}checked{% endif %}> Lock Slot
-          </label>
-          <button type="submit">Save Slot</button>
-        </form>
-      {% endfor %}
-    </div>
-  </section>
+          </form>
+        {% endfor %}
+      </div>
+    </aside>
 
-  {% include "partials/weapon_search_js.html" %}
-{% endif %}
+    {% include "partials/weapon_search_js.html" %}
+    {% endif %}
+
+  </div>
+</div>
 {% endblock %}

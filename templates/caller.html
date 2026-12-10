@@ -2,100 +2,163 @@
 
 {% block title %}Caller{% endblock %}
 
+{% block extra_head %}
+<style>
+  /* Caller center: one-screen dashboard (desktop), compact stacked layout (mobile). */
+  .caller-page .caller-layout{display:grid;gap:1rem;grid-template-columns:1fr;align-items:start}
+  .caller-panel{border:1px solid var(--pico-muted-border-color);border-radius:.5rem;padding:.85rem 1rem;background:var(--pico-card-background-color,var(--pico-background-color))}
+  .caller-panel h2{font-size:1.35rem;margin:.1rem 0 .6rem}
+  .caller-panel h3{font-size:1.05rem;margin:.1rem 0 .5rem}
+  .caller-page label{margin-bottom:.3rem;font-size:.95rem}
+  .caller-page input,.caller-page select{margin-bottom:.4rem}
+  .caller-create button{margin-bottom:0}
+  .form-row{display:grid;grid-template-columns:1fr 1fr;gap:.75rem}
+  .form-row--title{grid-template-columns:1.6fr 1fr}
+  .caller-create fieldset{margin:.2rem 0 .5rem;padding:.55rem .75rem .7rem}
+  .caller-create legend{font-weight:700}
+  #slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:.5rem;margin-bottom:.5rem}
+  #slots .slot-row{position:relative;border:1px solid var(--pico-muted-border-color);border-radius:.4rem;padding:.4rem .5rem;margin:0;background:var(--pico-card-background-color,var(--pico-background-color))}
+  #slots .slot-row:focus-within{z-index:20}
+  #slots .weapon-icon{width:32px;height:32px;flex:0 0 auto}
+  #slots input{margin:0;font-size:.95rem}
+  .caller-page .remove-slot{padding:.3rem .55rem;font-size:.85rem;flex:0 0 auto}
+  .builder-actions{display:flex;align-items:center;gap:.75rem;margin-bottom:.3rem}
+  .builder-actions small{font-size:.85rem}
+  #add-slot{padding:.35rem .7rem;font-size:.9rem}
+  .preview-row{margin:.35rem 0 .3rem;font-size:.95rem}
+  #comp-preview{gap:.5rem!important}
+  #comp-preview figure{width:4.6rem!important}
+  #comp-preview img{width:32px!important;height:32px!important}
+  #comp-preview figcaption{font-size:.8rem;line-height:1.15;overflow-wrap:anywhere}
+  .create-btn{width:100%;padding:.55rem}
+  .caller-side{display:grid;gap:1rem}
+  .preset-row{display:grid;grid-template-columns:1fr auto;gap:.5rem;align-items:end}
+  .preset-row input{margin-bottom:0}
+  .preset-row button{padding:.5rem .8rem}
+  .recent-list{margin:0;padding-left:1.1rem}
+  .recent-list li{margin-bottom:.45rem;font-size:.92rem;line-height:1.35}
+  .recent-complete{padding:.2rem .55rem;font-size:.8rem;margin:.15rem 0 0 .25rem}
+  @media (min-width:1024px){
+    body:has(.caller-page) footer{display:none}
+    body:has(.caller-page) main.container{padding-top:.75rem;padding-bottom:.5rem}
+    .caller-page .caller-layout{grid-template-columns:minmax(0,1.65fr) minmax(300px,1fr);height:calc(100dvh - 7rem);min-height:0;align-items:stretch}
+    .caller-page .caller-panel{overflow-y:auto;min-height:0}
+    .caller-page .caller-side{grid-template-rows:auto minmax(0,1fr);min-height:0}
+  }
+  @media (max-width:640px){
+    .form-row,.form-row--title{grid-template-columns:1fr}
+    #slots{grid-template-columns:1fr}
+  }
+</style>
+{% endblock %}
+
 {% block content %}
-<section>
-  <h2>Shot Caller Center</h2>
+<div class="caller-page">
+  <div class="caller-layout">
 
-  <!-- Create Event -->
-  <form method="post" action="/caller">
-    <div class="form-group">
-      <label for="title">Event Title</label>
-      <input type="text" id="title" name="title" required placeholder="e.g. 'Midnight Brawl'">
-    </div>
-    <div class="form-group">
-      <label for="mass_time">Mass-Up Time (UTC)</label>
-      <input type="datetime-local" id="mass_time" name="mass_time" required>
-    </div>
-    <div class="form-group">
-      <label for="webhook_channel">Webhook Channel</label>
-      <select id="webhook_channel" name="webhook_channel">
-        <option value="general">General (configured webhook)</option>
-      </select>
-    </div>
-
-    <div class="form-group">
-      <label for="preset_id">Load Comp Preset (optional)</label>
-      <select id="preset_id" name="preset_id">
-        <option value="">None — use builder below</option>
-        {% for p in presets %}
-          <option value="{{ p.id }}">{{ p.name }}</option>
-        {% endfor %}
-      </select>
-    </div>
-
-    <fieldset>
-      <legend>Comp Builder</legend>
-      <div id="slots">
-        <div class="slot-row weapon-picker" style="display:flex;gap:0.5rem;align-items:center">
-          <img class="slot-icon weapon-icon" alt="" width="40" height="40" style="vertical-align:middle;display:none" onerror="this.style.display='none'">
-          <div style="position:relative;flex:1">
-            <input type="text" name="slot_weapon" class="weapon-search" value="" placeholder="Search weapons…" autocomplete="off" required>
-            <div class="weapon-suggestions" hidden style="position:absolute;left:0;right:0;top:100%;z-index:1000;background:var(--pico-background-color);border:1px solid var(--pico-muted-border-color);border-radius:0.25rem;overflow:hidden;box-shadow:0 0.5rem 1rem rgba(0,0,0,0.25)"></div>
+    <!-- Create Event + Comp Builder -->
+    <section class="caller-panel caller-create">
+      <h2>Shot Caller Center</h2>
+      <form method="post" action="/caller">
+        <div class="form-row form-row--title">
+          <div class="form-group">
+            <label for="title">Event Title</label>
+            <input type="text" id="title" name="title" required placeholder="e.g. 'Midnight Brawl'">
           </div>
-          <button type="button" class="remove-slot secondary">Remove</button>
+          <div class="form-group">
+            <label for="mass_time">Mass-Up Time (UTC)</label>
+            <input type="datetime-local" id="mass_time" name="mass_time" required>
+          </div>
         </div>
-      </div>
-      <button type="button" id="add-slot" class="secondary">Add Slot</button>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="webhook_channel">Webhook Channel</label>
+            <select id="webhook_channel" name="webhook_channel">
+              <option value="general">General (configured webhook)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="preset_id">Load Comp Preset (optional)</label>
+            <select id="preset_id" name="preset_id">
+              <option value="">None — use builder below</option>
+              {% for p in presets %}
+                <option value="{{ p.id }}">{{ p.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
 
-      <!-- Live preview of exactly what will be saved as the event roster (intended comp) -->
-      <p style="margin-top:1rem"><strong>Intended comp preview</strong> <small id="comp-preview-count"></small></p>
-      <div id="comp-preview" style="display:flex;flex-wrap:wrap;gap:0.75rem" aria-label="Intended comp preview"></div>
-    </fieldset>
+        <fieldset>
+          <legend>Comp Builder</legend>
+          <div id="slots">
+            <div class="slot-row weapon-picker" style="display:flex;gap:0.5rem;align-items:center">
+              <img class="slot-icon weapon-icon" alt="" width="40" height="40" style="vertical-align:middle;display:none" onerror="this.style.display='none'">
+              <div style="position:relative;flex:1">
+                <input type="text" name="slot_weapon" class="weapon-search" value="" placeholder="Search weapons…" autocomplete="off" required>
+                <div class="weapon-suggestions" hidden style="position:absolute;left:0;right:0;top:100%;z-index:1000;background:var(--pico-background-color);border:1px solid var(--pico-muted-border-color);border-radius:0.25rem;overflow:hidden;box-shadow:0 0.5rem 1rem rgba(0,0,0,0.25)"></div>
+              </div>
+              <button type="button" class="remove-slot secondary">Remove</button>
+            </div>
+          </div>
+          <div class="builder-actions">
+            <button type="button" id="add-slot" class="secondary">Add Slot</button>
+            <small>Type to search — top 3 suggestions, click or ↑/↓ + Enter.</small>
+          </div>
 
-    <div class="group">
-      <button type="submit">Create Event</button>
+          <!-- Live preview of exactly what will be saved as the event roster (intended comp) -->
+          <div class="preview-row"><strong>Intended comp preview</strong> <small id="comp-preview-count"></small></div>
+          <div id="comp-preview" style="display:flex;flex-wrap:wrap;gap:0.75rem" aria-label="Intended comp preview"></div>
+        </fieldset>
+
+        <button type="submit" class="create-btn">Create Event</button>
+      </form>
+    </section>
+
+    <div class="caller-side">
+      <!-- Save Preset -->
+      <section class="caller-panel">
+        <h3>Save Preset</h3>
+        <form method="post" action="/caller/presets" id="save-preset-form">
+          <label for="preset_name">Save current builder as preset</label>
+          <div class="preset-row">
+            <input type="text" id="preset_name" name="name" required placeholder="e.g. '20-Man Brawl'">
+            <input type="hidden" id="slots_json" name="slots_json" value="">
+            <button type="submit" class="secondary">Save Preset</button>
+          </div>
+        </form>
+        <small>Saves the weapons currently in the builder on the left.</small>
+      </section>
+
+      <!-- Recent Events -->
+      <section class="caller-panel">
+        <h3>Recent Events</h3>
+        <ul class="recent-list">
+          {% for ev in recent_events %}
+            <li>
+              <a href="/event/{{ ev.id }}">{{ ev.title }}</a>
+              — {{ ev.created_by }}
+              {% if ev.roster %}
+                <small>· {{ ev.roster | length }}-slot comp:
+                  {% for s in ev.roster[:6] %}{{ s.weapon if s is mapping else s }}{% if not loop.last %}, {% endif %}{% endfor %}{% if ev.roster | length > 6 %}…{% endif %}
+                </small>
+              {% endif %}
+              {% if ev.is_completed %}
+                <span class="badge">Completed</span>
+              {% else %}
+                <form method="post" action="/caller/events/{{ ev.id }}/complete" style="display:inline">
+                  <button type="submit" class="secondary recent-complete" title="Mark completed (award attendance)">Mark Completed</button>
+                </form>
+              {% endif %}
+            </li>
+          {% else %}
+            <li>No events yet.</li>
+          {% endfor %}
+        </ul>
+      </section>
     </div>
-  </form>
 
-  <hr style="margin:1rem 0">
-
-  <!-- Save Preset -->
-  <form method="post" action="/caller/presets" id="save-preset-form">
-    <div class="form-group">
-      <label for="preset_name">Save current builder as preset</label>
-      <input type="text" id="preset_name" name="name" required placeholder="e.g. '20-Man Brawl'">
-      <input type="hidden" id="slots_json" name="slots_json" value="">
-    </div>
-    <button type="submit" class="secondary">Save Preset</button>
-  </form>
-
-  <hr style="margin:1rem 0">
-
-  <!-- Recent Events -->
-  <h3>Recent Events</h3>
-  <ul>
-    {% for ev in recent_events %}
-      <li>
-        <a href="/event/{{ ev.id }}">{{ ev.title }}</a>
-        — {{ ev.created_by }}
-        {% if ev.roster %}
-          <small>· {{ ev.roster | length }}-slot comp:
-            {% for s in ev.roster[:6] %}{{ s.weapon if s is mapping else s }}{% if not loop.last %}, {% endif %}{% endfor %}{% if ev.roster | length > 6 %}…{% endif %}
-          </small>
-        {% endif %}
-        {% if ev.is_completed %}
-          <span class="badge">Completed</span>
-        {% else %}
-          <form method="post" action="/caller/events/{{ ev.id }}/complete" style="display:inline">
-            <button type="submit" class="secondary">Mark Completed (Award Attendance)</button>
-          </form>
-        {% endif %}
-      </li>
-    {% else %}
-      <li>No events yet.</li>
-    {% endfor %}
-  </ul>
-</section>
+  </div>
+</div>
 
 {% include "partials/weapon_search_js.html" %}
 <script>

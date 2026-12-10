@@ -151,42 +151,48 @@ def _summarize_comp(roster: list, viewer_builds: Optional[Dict[str, Any]] = None
     """Pure helper: intended-comp totals + per-weapon grouping for at-a-glance display.
 
     Input slots are enriched slots (weapon/item_id/icon_url/discord_id/locked
-    plus viewer fields). Returns comp_total/comp_filled/comp_open/comp_locked,
+    plus viewer fields). Returns comp_total/comp_filled/comp_open/comp_locked/comp_flex,
     comp_summary (first-appearance order, duplicates grouped), and the
     viewer's own assigned/fitting weapons.
     """
     summary: Dict[str, Dict[str, Any]] = {}
-    filled = locked = 0
-    viewer_assigned, viewer_fit = [], []
+    filled = locked = flex_total = 0
+    viewer_assigned, viewer_fit, viewer_flex = [], [], []
     for slot in roster or []:
         weapon = slot.get("weapon", "")
         is_filled = bool(slot.get("discord_id"))
         filled += 1 if is_filled else 0
         locked += 1 if slot.get("locked") else 0
+        is_flex = bool(is_filled and (slot.get("is_flex") or slot.get("flex")))
+        flex_total += 1 if is_flex else 0
         rank = slot.get("viewer_choice_rank") or _build_choice_rank(viewer_builds, weapon)
         entry = summary.get(weapon)
         if entry is None:
             entry = summary[weapon] = {
                 "weapon": weapon, "item_id": slot.get("item_id", ""),
                 "icon_url": slot.get("icon_url", ""), "count": 0,
-                "filled": 0, "open": 0, "viewer_choice_rank": rank,
+                "filled": 0, "open": 0, "flex": 0, "viewer_choice_rank": rank,
             }
         entry["count"] += 1
         entry["filled" if is_filled else "open"] += 1
+        if is_flex:
+            entry["flex"] += 1
         if entry["viewer_choice_rank"] is None and rank is not None:
             entry["viewer_choice_rank"] = rank
         if viewer_discord_id and slot.get("discord_id") == viewer_discord_id:
             if weapon not in viewer_assigned:
                 viewer_assigned.append(weapon)
+            if is_flex and weapon not in viewer_flex:
+                viewer_flex.append(weapon)
         elif rank is not None and weapon not in viewer_fit:
             viewer_fit.append(weapon)
     total = len(roster or [])
     return {
         "comp_summary": list(summary.values()),
         "comp_total": total, "comp_filled": filled, "comp_open": total - filled,
-        "comp_locked": locked,
+        "comp_locked": locked, "comp_flex": flex_total,
         "viewer_assigned_weapons": viewer_assigned,
-        "viewer_fit_weapons": viewer_fit,
+        "viewer_fit_weapons": viewer_fit, "viewer_flex_weapons": viewer_flex,
     }
 
 
@@ -239,6 +245,9 @@ def enrich_event(event: Dict[str, Any], viewer_builds: Optional[Dict[str, Any]] 
         slot["is_open"] = not pid
         slot["viewer_is_assigned"] = bool(viewer_discord_id and pid == viewer_discord_id)
         slot["viewer_choice_rank"] = _build_choice_rank(viewer_builds, weapon)
+        # Flex = assigned a weapon that is not in the assignee's top 3.
+        slot["is_flex"] = bool(pid and slot.get("choice_rank") is None
+                               and (slot.get("flex") or pid in builds))
         if pid:
             assigned.add(pid)
         roster.append(slot)
@@ -513,6 +522,22 @@ async def event_signup(request: Request, event_id: str,
     return RedirectResponse(url=f"/event/{event_id}")
 
 
+def _autofill_options(form) -> tuple:
+    """Parse autofill form fields into (allow_flex, preserve_assigned).
+
+    - mode=flex_fill (the "Flex-Fill OPEN Slots Only" button): flex-fill on,
+      keep every existing assignment untouched.
+    - Main form: hidden flex_toggle=1 marks the new form; the allow_flex
+      checkbox (absent when unchecked) then decides. Forms without the
+      marker (older/direct callers) default to flex on, as the new button does.
+    """
+    if str(form.get("mode") or "") == "flex_fill":
+        return True, True
+    if form.get("flex_toggle"):
+        return form.get("allow_flex") in ("on", "true", "True", True), False
+    return True, False
+
+
 @app.post("/event/{event_id}/autofill")
 async def event_autofill(request: Request, event_id: str,
                          caller: Dict[str, Any] = Depends(require_shotcaller)):
@@ -532,9 +557,13 @@ async def event_autofill(request: Request, event_id: str,
             builds[b["discord_id"]] = b
         for p in _rows(supabase.table("players").select("*").in_("discord_id", signed_ids).execute()):
             ctas[p["discord_id"]] = p.get("ctas_attended") or 0
-    roster = [{k: s.get(k) for k in ("slot_idx", "weapon", "discord_id", "locked")}
+    roster = [{k: s.get(k) for k in ("slot_idx", "weapon", "discord_id", "locked", "flex")}
               for s in (raw.get("roster") or [])]
-    result = AutofillEngine(ctas).run(roster, signed_ids, builds)
+    form = await request.form()
+    allow_flex, preserve_assigned = _autofill_options(form)
+    result = AutofillEngine(ctas).run(roster, signed_ids, builds,
+                                     allow_flex=allow_flex,
+                                     preserve_assigned=preserve_assigned)
     _save_roster(event_id, result.assignments)
     return _roster_response(request, event_id, caller)
 
@@ -558,6 +587,7 @@ async def event_slot(request: Request, event_id: str, slot_idx: int,
                 slot["discord_id"] = form.get("discord_id") or None
             slot["locked"] = form.get("locked") in ("on", "true", "True", True)
             slot.pop("choice_rank", None)
+            slot.pop("flex", None)  # enrich_event recomputes flex for the new assignee/weapon
     _save_roster(event_id, roster)
     return _roster_response(request, event_id, caller)
 

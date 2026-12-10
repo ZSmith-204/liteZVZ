@@ -8,13 +8,16 @@
       <strong>{{ event.comp_total }}</strong> slots ·
       <strong>{{ event.comp_filled }}</strong> filled ·
       <strong>{{ event.comp_open }}</strong> OPEN
-      {% if event.comp_locked %}· {{ event.comp_locked }} locked{% endif %}
+      {% if event.comp_locked %}· {{ event.comp_locked }} locked{% endif %}{% if event.comp_flex %} · {{ event.comp_flex }} flex{% endif %}
     </p>
 
     {% if event.viewer_assigned_weapons %}
       <p><span class="badge">YOU</span> You are assigned: <strong>{{ event.viewer_assigned_weapons | join(', ') }}</strong></p>
     {% elif event.viewer_fit_weapons %}
       <p>Your builds fit this comp: <strong>{{ event.viewer_fit_weapons | join(', ') }}</strong></p>
+    {% endif %}
+    {% if event.viewer_flex_weapons %}
+      <p><span class="badge">FLEX</span> Flex assignment: <strong>{{ event.viewer_flex_weapons | join(', ') }}</strong> — not in your top 3.</p>
     {% endif %}
 
     <div style="display:flex;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem" aria-label="Intended composition">
@@ -27,7 +30,7 @@
                onerror="this.style.display='none'">
           <figcaption>
             {{ c.weapon }}<br>
-            <small>×{{ c.count }}{% if c.filled %} · {{ c.filled }}/{{ c.count }} filled{% endif %}{% if c.open %} · {{ c.open }} OPEN{% endif %}</small>
+            <small>×{{ c.count }}{% if c.filled %} · {{ c.filled }}/{{ c.count }} filled{% endif %}{% if c.open %} · {{ c.open }} OPEN{% endif %}{% if c.flex %} · {{ c.flex }} flex{% endif %}</small>
             {% if c.viewer_choice_rank %}<br><span class="badge choice{{ c.viewer_choice_rank }}">Your #{{ c.viewer_choice_rank }}</span>{% endif %}
           </figcaption>
         </figure>
@@ -77,6 +80,8 @@
           <td>
             {% if slot.choice_rank %}
               <span class="badge choice{{ slot.choice_rank }}">#{{ slot.choice_rank }}</span>
+            {% elif slot.is_flex %}
+              <span class="badge flex" title="Assigned a weapon outside their top 3">FLEX</span>
             {% elif slot.locked %}
               <span class="badge locked">LOCKED</span>
             {% else %}

@@ -37,7 +37,9 @@ async def post_webhook(payload: Dict[str, Any], content_type: str = "application
     body = json.dumps(payload).encode("utf-8")
     async with httpx.AsyncClient() as client:
         resp = await client.post(url, data=body, headers=headers)
-        return resp.status_code, await resp.text()
+        # httpx: `text` is a property (str), not a method — calling it raises
+        # TypeError: 'str' object is not callable.
+        return resp.status_code, resp.text
 
 
 async def post_event_signup(event: Dict[str, Any]) -> Tuple[int, str]:
