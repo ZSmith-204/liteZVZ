@@ -11,13 +11,13 @@
 6. **Security & Role Enforcement:**
    * Never expose `SUPABASE_SERVICE_ROLE_KEY` or `DISCORD_WEBHOOK_URL` in HTML templates or client-side JavaScript.
    * Every `/caller` route and event-mutation endpoint (`autofill`, `ping`, `complete`, manual slot override) MUST verify `current_user.is_shotcaller is True` on the server side.
-7. **Albion Asset Convention:** Render weapon icons directly via Albion's official CDN (`https://albiononline.com{ITEM_ID}.png?size=64`) rather than committing image binaries to the repository.
+7. **Albion Asset Convention:** Render weapon icons via the public Albion render API (`https://render.albiononline.com/v1/item/{ITEM_ID}.png?size=64`, item IDs from `api/weapons.py`) rather than committing image binaries to the repository. *(Supersedes the earlier `albiononline.com{ITEM_ID}.png` CDN convention at the project owner's request.)*
 8. **Keep Supabase Awake:** Include a lightweight `GET /api/health` endpoint that executes a `SELECT 1` query against Supabase so an external cron ping every 4 days prevents free-tier database pausing.
 
 ## Layout
 
 - `api/index.py` — single FastAPI entrypoint (all routes + auth dependencies); Vercel rewrites all traffic here.
-- `api/weapons.py` — static weapon/role/item-ID catalog.
+- `api/weapons.py` — static weapon catalog (name + render-API item ID, no roles).
 - `api/autofill.py` — pure-Python scarcity-first weighted matching engine (spec section 5).
 - `api/discord_webhook.py` — stateless `httpx` webhook POST helpers.
 - `templates/` — Jinja2 + HTMX + Pico CSS (CDN); `templates/partials/roster.html` is the HTMX swap fragment.

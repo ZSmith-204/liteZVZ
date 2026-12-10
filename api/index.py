@@ -69,6 +69,13 @@ SESSION_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
 _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 templates = Jinja2Templates(directory=os.path.join(_BASE_DIR, "templates"))
 
+try:
+    from weapons import get_item_id as _get_item_id
+
+    templates.env.filters["weapon_item_id"] = _get_item_id
+except Exception:  # pragma: no cover - weapons.py ships with the app
+    pass
+
 # ---------------------------------------------------------------------------
 # FastAPI app
 # ---------------------------------------------------------------------------
@@ -111,12 +118,73 @@ def get_event_by_id(event_id: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def enrich_event(event: Dict[str, Any]) -> Dict[str, Any]:
-    """Add signed_up_discord_ids, bench, and slot display fields (item_id/role/choice_rank)."""
-    from datetime import datetime
-    from weapons import WEAPON_CATALOG, get_item_id
+def _build_choice_rank(builds: Optional[Dict[str, Any]], weapon: str) -> Optional[int]:
+    """Rank (1/2/3) of `weapon` in a builds dict, or None (case-insensitive)."""
+    if not builds or not weapon:
+        return None
+    for i, key in enumerate(("choice_1", "choice_2", "choice_3"), 1):
+        choice = builds.get(key)
+        if choice and choice.lower() == weapon.lower():
+            return i
+    return None
 
-    weapon_by_name = {w["name"]: w for w in WEAPON_CATALOG}
+
+def _summarize_comp(roster: list, viewer_builds: Optional[Dict[str, Any]] = None,
+                    viewer_discord_id: Optional[str] = None) -> Dict[str, Any]:
+    """Pure helper: intended-comp totals + per-weapon grouping for at-a-glance display.
+
+    Input slots are enriched slots (weapon/item_id/icon_url/discord_id/locked
+    plus viewer fields). Returns comp_total/comp_filled/comp_open/comp_locked,
+    comp_summary (first-appearance order, duplicates grouped), and the
+    viewer's own assigned/fitting weapons.
+    """
+    summary: Dict[str, Dict[str, Any]] = {}
+    filled = locked = 0
+    viewer_assigned, viewer_fit = [], []
+    for slot in roster or []:
+        weapon = slot.get("weapon", "")
+        is_filled = bool(slot.get("discord_id"))
+        filled += 1 if is_filled else 0
+        locked += 1 if slot.get("locked") else 0
+        rank = slot.get("viewer_choice_rank") or _build_choice_rank(viewer_builds, weapon)
+        entry = summary.get(weapon)
+        if entry is None:
+            entry = summary[weapon] = {
+                "weapon": weapon, "item_id": slot.get("item_id", ""),
+                "icon_url": slot.get("icon_url", ""), "count": 0,
+                "filled": 0, "open": 0, "viewer_choice_rank": rank,
+            }
+        entry["count"] += 1
+        entry["filled" if is_filled else "open"] += 1
+        if entry["viewer_choice_rank"] is None and rank is not None:
+            entry["viewer_choice_rank"] = rank
+        if viewer_discord_id and slot.get("discord_id") == viewer_discord_id:
+            if weapon not in viewer_assigned:
+                viewer_assigned.append(weapon)
+        elif rank is not None and weapon not in viewer_fit:
+            viewer_fit.append(weapon)
+    total = len(roster or [])
+    return {
+        "comp_summary": list(summary.values()),
+        "comp_total": total, "comp_filled": filled, "comp_open": total - filled,
+        "comp_locked": locked,
+        "viewer_assigned_weapons": viewer_assigned,
+        "viewer_fit_weapons": viewer_fit,
+    }
+
+
+def enrich_event(event: Dict[str, Any], viewer_builds: Optional[Dict[str, Any]] = None,
+                 viewer_discord_id: Optional[str] = None) -> Dict[str, Any]:
+    """Add signed_up_discord_ids, bench, slot display fields, and comp summary.
+
+    Slot fields: icon_url, choice_rank (assignee's), viewer_choice_rank and
+    viewer_is_assigned (for the person viewing /event/{id}). Comp fields from
+    _summarize_comp() power the at-a-glance intended-comp strip.
+    """
+    from datetime import datetime
+    from weapons import WEAPON_CATALOG, get_item_id, render_icon_url
+
+    weapon_by_name = {w["name"].lower(): w for w in WEAPON_CATALOG}
     try:
         signup_rows = _rows(supabase.table("event_signups").select("discord_id")
                             .eq("event_id", event["id"]).execute())
@@ -138,9 +206,9 @@ def enrich_event(event: Dict[str, Any]) -> Dict[str, Any]:
     for slot in event.get("roster") or []:
         slot = dict(slot)
         weapon = slot.get("weapon", "")
-        info = weapon_by_name.get(weapon, {})
+        info = weapon_by_name.get(weapon.lower(), {})
         slot["item_id"] = info.get("item_id") or get_item_id(weapon)
-        slot["role"] = info.get("role", "")
+        slot["icon_url"] = render_icon_url(slot["item_id"])
         pid = slot.get("discord_id")
         slot["assigned_username"] = players.get(pid, {}).get("username") if pid else None
         rank = None
@@ -150,6 +218,10 @@ def enrich_event(event: Dict[str, Any]) -> Dict[str, Any]:
                     rank = i
                     break
         slot.setdefault("choice_rank", rank)
+        slot["is_filled"] = bool(pid)
+        slot["is_open"] = not pid
+        slot["viewer_is_assigned"] = bool(viewer_discord_id and pid == viewer_discord_id)
+        slot["viewer_choice_rank"] = _build_choice_rank(viewer_builds, weapon)
         if pid:
             assigned.add(pid)
         roster.append(slot)
@@ -166,6 +238,7 @@ def enrich_event(event: Dict[str, Any]) -> Dict[str, Any]:
                     signed_up_discord_ids=signed_ids,
                     signed_players=[players[p] for p in signed_ids if p in players],
                     bench=[players[p] for p in signed_ids if p not in assigned and p in players])
+    enriched.update(_summarize_comp(roster, viewer_builds, viewer_discord_id))
     return enriched
 
 
@@ -325,7 +398,8 @@ async def profile_save(request: Request, user: Optional[Dict[str, Any]] = Depend
     # Save to Supabase
     discord_id = user["discord_id"]
     try:
-        supabase.table("player_builds").upsert({
+        # Service-role client: writes bypass RLS (anon key is read-only here).
+        supabase_admin.table("player_builds").upsert({
             "discord_id": discord_id,
             "choice_1": choice_1,
             "choice_2": choice_2,
@@ -362,7 +436,9 @@ async def event_page(request: Request, event_id: str,
     from weapons import WEAPON_CATALOG
     return templates.TemplateResponse(request, "event.html", {
         "user": view_user, "flash": None,
-        "event": enrich_event(raw), "weapons": WEAPON_CATALOG,
+        "event": enrich_event(raw, viewer_builds=builds,
+                              viewer_discord_id=user["discord_id"]),
+        "weapons": WEAPON_CATALOG,
     })
 
 
@@ -370,8 +446,13 @@ def _save_roster(event_id: str, roster: list) -> None:
     supabase_admin.table("events").update({"roster": roster}).eq("id", event_id).execute()
 
 
-def _roster_response(request: Request, event_id: str):
-    enriched = enrich_event(get_event_by_id(event_id))
+def _roster_response(request: Request, event_id: str,
+                       viewer: Optional[Dict[str, Any]] = None):
+    # Viewer = the caller who triggered autofill/slot edit, so the swapped-in
+    # comp strip keeps their viewer-fit highlights instead of going blank.
+    viewer_builds = get_player_builds(viewer["discord_id"]) if viewer else None
+    enriched = enrich_event(get_event_by_id(event_id), viewer_builds=viewer_builds,
+                            viewer_discord_id=viewer["discord_id"] if viewer else None)
     if request.headers.get("HX-Request"):
         return templates.TemplateResponse(request, "partials/roster.html",
                                           {"event": enriched})
@@ -435,7 +516,7 @@ async def event_autofill(request: Request, event_id: str,
               for s in (raw.get("roster") or [])]
     result = AutofillEngine(ctas).run(roster, signed_ids, builds)
     _save_roster(event_id, result.assignments)
-    return _roster_response(request, event_id)
+    return _roster_response(request, event_id, caller)
 
 
 @app.post("/event/{event_id}/slot/{slot_idx}")
@@ -455,7 +536,7 @@ async def event_slot(request: Request, event_id: str, slot_idx: int,
             slot["locked"] = form.get("locked") in ("on", "true", "True", True)
             slot.pop("choice_rank", None)
     _save_roster(event_id, roster)
-    return _roster_response(request, event_id)
+    return _roster_response(request, event_id, caller)
 
 
 @app.post("/event/{event_id}/ping")

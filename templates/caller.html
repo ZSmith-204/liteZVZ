@@ -37,15 +37,20 @@
       <legend>Comp Builder</legend>
       <div id="slots">
         <div class="slot-row">
-          <select name="slot_weapon">
+          <img class="slot-icon" src="https://render.albiononline.com/v1/item/{{ weapons[0].item_id }}.png?size=64" alt="{{ weapons[0].name }}" width="40" height="40" style="vertical-align:middle" onerror="this.style.display='none'">
+          <select name="slot_weapon" class="slot-weapon-select">
             {% for w in weapons %}
-              <option value="{{ w.name }}">{{ w.role }} — {{ w.name }}</option>
+              <option value="{{ w.name }}" data-icon="https://render.albiononline.com/v1/item/{{ w.item_id }}.png?size=64">{{ w.name }}</option>
             {% endfor %}
           </select>
           <button type="button" class="remove-slot secondary">Remove</button>
         </div>
       </div>
       <button type="button" id="add-slot" class="secondary">Add Slot</button>
+
+      <!-- Live preview of exactly what will be saved as the event roster (intended comp) -->
+      <p style="margin-top:1rem"><strong>Intended comp preview</strong> <small id="comp-preview-count"></small></p>
+      <div id="comp-preview" style="display:flex;flex-wrap:wrap;gap:0.75rem" aria-label="Intended comp preview"></div>
     </fieldset>
 
     <div class="group">
@@ -74,6 +79,11 @@
       <li>
         <a href="/event/{{ ev.id }}">{{ ev.title }}</a>
         — {{ ev.created_by }}
+        {% if ev.roster %}
+          <small>· {{ ev.roster | length }}-slot comp:
+            {% for s in ev.roster[:6] %}{{ s.weapon if s is mapping else s }}{% if not loop.last %}, {% endif %}{% endfor %}{% if ev.roster | length > 6 %}…{% endif %}
+          </small>
+        {% endif %}
         {% if ev.is_completed %}
           <span class="badge">Completed</span>
         {% else %}
@@ -93,15 +103,67 @@
   const WEAPONS = {{ weapons|tojson }};
   const slotsEl = document.getElementById('slots');
 
+  function syncSlotIcon(sel) {
+    const row = sel.closest('.slot-row');
+    const img = row ? row.querySelector('.slot-icon') : null;
+    const opt = sel.options[sel.selectedIndex];
+    if (img && opt && opt.dataset.icon) {
+      img.src = opt.dataset.icon;
+      img.alt = opt.value;
+      img.style.display = '';
+    }
+  }
+
+  function renderCompPreview() {
+    const preview = document.getElementById('comp-preview');
+    const countEl = document.getElementById('comp-preview-count');
+    const values = [...slotsEl.querySelectorAll('select[name="slot_weapon"]')].map(s => s.value).filter(Boolean);
+    const groups = new Map();
+    values.forEach(name => {
+      const w = WEAPONS.find(x => x.name === name);
+      if (!groups.has(name)) groups.set(name, { name, icon: w ? `https://render.albiononline.com/v1/item/${w.item_id}.png?size=64` : '', count: 0 });
+      groups.get(name).count += 1;
+    });
+    preview.innerHTML = '';
+    groups.forEach(g => {
+      const fig = document.createElement('figure');
+      fig.style.textAlign = 'center';
+      fig.style.width = '5.75rem';
+      fig.style.margin = '0';
+      fig.title = `${g.name} ×${g.count}`;
+      if (g.icon) {
+        const img = document.createElement('img');
+        img.src = g.icon;
+        img.alt = g.name;
+        img.width = 48; img.height = 48;
+        img.loading = 'lazy';
+        img.onerror = () => { img.style.display = 'none'; };
+        fig.appendChild(img);
+      }
+      const cap = document.createElement('figcaption');
+      cap.textContent = g.count > 1 ? `${g.name} ×${g.count}` : g.name;
+      fig.appendChild(cap);
+      preview.appendChild(fig);
+    });
+    countEl.textContent = values.length ? `— ${values.length} slot(s), ${groups.size} distinct weapon(s). This is the comp players will see on the event page.` : '';
+  }
+
   function slotRow(weapon) {
     const div = document.createElement('div');
     div.className = 'slot-row';
+    const img = document.createElement('img');
+    img.className = 'slot-icon';
+    img.width = 40; img.height = 40;
+    img.style.verticalAlign = 'middle';
+    img.onerror = () => { img.style.display = 'none'; };
     const sel = document.createElement('select');
     sel.name = 'slot_weapon';
+    sel.className = 'slot-weapon-select';
     WEAPONS.forEach(w => {
       const opt = document.createElement('option');
       opt.value = w.name;
-      opt.textContent = w.role + ' — ' + w.name;
+      opt.textContent = w.name;
+      opt.dataset.icon = `https://render.albiononline.com/v1/item/${w.item_id}.png?size=64`;
       if (w.name === weapon) opt.selected = true;
       sel.appendChild(opt);
     });
@@ -109,19 +171,30 @@
     btn.type = 'button';
     btn.className = 'remove-slot secondary';
     btn.textContent = 'Remove';
+    div.appendChild(img);
     div.appendChild(sel);
     div.appendChild(btn);
+    syncSlotIcon(sel);
     return div;
   }
 
   document.getElementById('add-slot').addEventListener('click', () => {
     slotsEl.appendChild(slotRow(null));
+    renderCompPreview();
   });
 
   slotsEl.addEventListener('click', (e) => {
     if (e.target.classList.contains('remove-slot')) {
       const row = e.target.closest('.slot-row');
       if (slotsEl.querySelectorAll('.slot-row').length > 1) row.remove();
+      renderCompPreview();
+    }
+  });
+
+  slotsEl.addEventListener('change', (e) => {
+    if (e.target.classList.contains('slot-weapon-select')) {
+      syncSlotIcon(e.target);
+      renderCompPreview();
     }
   });
 
@@ -134,11 +207,16 @@
       slotsEl.appendChild(slotRow(name));
     });
     if (!slotsEl.children.length) slotsEl.appendChild(slotRow(null));
+    renderCompPreview();
   });
 
   document.getElementById('save-preset-form').addEventListener('submit', () => {
     const values = [...slotsEl.querySelectorAll('select[name="slot_weapon"]')].map(s => s.value);
     document.getElementById('slots_json').value = JSON.stringify(values);
   });
+
+  // Initial server-rendered slot: sync its icon + paint the preview.
+  slotsEl.querySelectorAll('.slot-weapon-select').forEach(syncSlotIcon);
+  renderCompPreview();
 </script>
 {% endblock %}

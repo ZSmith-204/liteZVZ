@@ -1,52 +1,99 @@
 <!-- templates/partials/roster.html -->
+{# Intended comp (from the /caller comp builder, stored as event.roster) + live assignments. #}
+{# Included by event.html and returned standalone for HTMX swaps (hx-target="#roster"). #}
 <div id="roster">
-<table>
-  <thead>
-    <tr>
-      <th>#</th>
-      <th>Icon</th>
-      <th>Role / Weapon</th>
-      <th>Assigned</th>
-      <th>Badge</th>
-    </tr>
-  </thead>
-  <tbody>
-    {% for slot in event.roster %}
-      <tr class="{{ 'locked' if slot.locked else '' }}">
-        <td>{{ slot.slot_idx + 1 }}</td>
-        <td>
-          <img src="https://albiononline.com{{ slot.item_id }}.png?size=64"
-               alt="{{ slot.weapon }}"
+  <h3>Intended Comp</h3>
+  {% if event.comp_total %}
+    <p>
+      <strong>{{ event.comp_total }}</strong> slots ·
+      <strong>{{ event.comp_filled }}</strong> filled ·
+      <strong>{{ event.comp_open }}</strong> OPEN
+      {% if event.comp_locked %}· {{ event.comp_locked }} locked{% endif %}
+    </p>
+
+    {% if event.viewer_assigned_weapons %}
+      <p><span class="badge">YOU</span> You are assigned: <strong>{{ event.viewer_assigned_weapons | join(', ') }}</strong></p>
+    {% elif event.viewer_fit_weapons %}
+      <p>Your builds fit this comp: <strong>{{ event.viewer_fit_weapons | join(', ') }}</strong></p>
+    {% endif %}
+
+    <div style="display:flex;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem" aria-label="Intended composition">
+      {% for c in event.comp_summary %}
+        <figure style="text-align:center;width:5.75rem;margin:0" title="{{ c.weapon }} ×{{ c.count }}">
+          <img src="{{ c.icon_url }}"
+               alt="{{ c.weapon }}"
+               width="48" height="48"
                loading="lazy"
-               style="width:32px;height:32px">
-        </td>
-        <td>{{ slot.weapon }} <span class="role">{{ slot.role|default('DPS') }}</span></td>
-        <td>
-          {% if slot.discord_id %}
-            <span class="discord-id">{{ slot.assigned_username or slot.discord_id }}</span>
-          {% else %}
-            <span class="open">OPEN</span>
-          {% endif %}
-        </td>
-        <td>
-          {% if slot.choice_rank %}
-            <span class="badge choice{{ slot.choice_rank }}">#{{ slot.choice_rank }}</span>
-          {% elif slot.locked %}
-            <span class="badge locked">LOCKED</span>
-          {% else %}
-            <span class="badge open">OPEN</span>
-          {% endif %}
-        </td>
-      </tr>
-    {% endfor %}
-  </tbody>
-</table>
-<h3>Bench / Unassigned</h3>
-<ul>
-  {% for player in event.bench %}
-    <li>{{ player.username }} ({{ player.discord_id }})</li>
+               onerror="this.style.display='none'">
+          <figcaption>
+            {{ c.weapon }}<br>
+            <small>×{{ c.count }}{% if c.filled %} · {{ c.filled }}/{{ c.count }} filled{% endif %}{% if c.open %} · {{ c.open }} OPEN{% endif %}</small>
+            {% if c.viewer_choice_rank %}<br><span class="badge choice{{ c.viewer_choice_rank }}">Your #{{ c.viewer_choice_rank }}</span>{% endif %}
+          </figcaption>
+        </figure>
+      {% endfor %}
+    </div>
   {% else %}
-    <li>None on bench.</li>
-  {% endfor %}
-</ul>
+    <p>No comp set yet — the caller hasn’t built one for this event.</p>
+  {% endif %}
+
+  <h3>Live Roster</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>Icon</th>
+        <th>Intended Weapon</th>
+        <th>Assigned</th>
+        <th>Badge</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for slot in event.roster %}
+        <tr class="{{ 'locked' if slot.locked else '' }} {{ 'viewer-assigned' if slot.viewer_is_assigned else '' }}">
+          <td>{{ slot.slot_idx + 1 }}</td>
+          <td>
+            <img src="{{ slot.icon_url }}"
+                 alt="{{ slot.weapon }}"
+                 loading="lazy"
+                 onerror="this.style.display='none'"
+                 style="width:32px;height:32px">
+          </td>
+          <td>
+            {{ slot.weapon }}
+            {% if slot.viewer_is_assigned %}
+              <span class="badge">YOU</span>
+            {% elif slot.viewer_choice_rank %}
+              <span class="badge choice{{ slot.viewer_choice_rank }}">Your #{{ slot.viewer_choice_rank }}</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if slot.discord_id %}
+              <span class="discord-id">{{ slot.assigned_username or slot.discord_id }}</span>
+            {% else %}
+              <span class="open">OPEN</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if slot.choice_rank %}
+              <span class="badge choice{{ slot.choice_rank }}">#{{ slot.choice_rank }}</span>
+            {% elif slot.locked %}
+              <span class="badge locked">LOCKED</span>
+            {% else %}
+              <span class="badge open">OPEN</span>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <h3>Bench / Unassigned</h3>
+  <ul>
+    {% for player in event.bench %}
+      <li>{{ player.username }} ({{ player.discord_id }})</li>
+    {% else %}
+      <li>None on bench.</li>
+    {% endfor %}
+  </ul>
 </div>

@@ -76,3 +76,70 @@ def test_autofill_preserves_locked_slots():
     assert by_idx[0]["discord_id"] == "lock1" and by_idx[0]["locked"] is True
     assert by_idx[1]["discord_id"] == "free1"
     assert result.open_slots == []
+
+
+def _icon(item_id):
+    return f"https://render.albiononline.com/v1/item/{item_id}.png?size=64"
+
+
+def test_summarize_comp_groups_counts_and_viewer_fit():
+    roster = [
+        {"slot_idx": 0, "weapon": "Heavy Mace", "item_id": "T4_2H_MACE",
+         "icon_url": _icon("T4_2H_MACE"), "discord_id": "me", "locked": False},
+        {"slot_idx": 1, "weapon": "Hallowfall", "item_id": "T4_MAIN_HOLYSTAFF_AVALON",
+         "icon_url": _icon("T4_MAIN_HOLYSTAFF_AVALON"), "discord_id": "other", "locked": True},
+        {"slot_idx": 2, "weapon": "Hallowfall", "item_id": "T4_MAIN_HOLYSTAFF_AVALON",
+         "icon_url": _icon("T4_MAIN_HOLYSTAFF_AVALON"), "discord_id": None, "locked": False},
+        {"slot_idx": 3, "weapon": "Malevolent Locus", "item_id": "T4_2H_ENIGMATICORB_MORGANA",
+         "icon_url": _icon("T4_2H_ENIGMATICORB_MORGANA"), "discord_id": None, "locked": False},
+    ]
+    builds = {"choice_1": "Heavy Mace", "choice_2": "Hallowfall", "choice_3": None}
+    s = _mod._summarize_comp(roster, viewer_builds=builds, viewer_discord_id="me")
+    assert (s["comp_total"], s["comp_filled"], s["comp_open"], s["comp_locked"]) == (4, 2, 2, 1)
+    assert [c["weapon"] for c in s["comp_summary"]] == ["Heavy Mace", "Hallowfall", "Malevolent Locus"]
+    hallow = s["comp_summary"][1]
+    assert (hallow["count"], hallow["filled"], hallow["open"]) == (2, 1, 1)
+    assert hallow["viewer_choice_rank"] == 2
+    assert s["viewer_assigned_weapons"] == ["Heavy Mace"]
+    assert s["viewer_fit_weapons"] == ["Hallowfall"]
+
+
+def test_roster_partial_shows_intended_comp_at_a_glance():
+    slot_specs = [
+        (0, "Heavy Mace", "T4_2H_MACE", "me", "Me", 1, False),
+        (1, "Hallowfall", "T4_MAIN_HOLYSTAFF_AVALON", None, None, None, False),
+        (2, "Hallowfall", "T4_MAIN_HOLYSTAFF_AVALON", None, None, None, False),
+    ]
+    builds = {"choice_1": "Heavy Mace", "choice_2": "Hallowfall", "choice_3": None}
+    roster = []
+    for idx, weapon, item_id, pid, username, rank, locked in slot_specs:
+        roster.append({
+            "slot_idx": idx, "weapon": weapon, "item_id": item_id,
+            "icon_url": _icon(item_id), "discord_id": pid, "locked": locked,
+            "assigned_username": username, "choice_rank": rank,
+            "viewer_is_assigned": pid == "me",
+            "viewer_choice_rank": _mod._build_choice_rank(builds, weapon),
+        })
+    event = {"roster": roster, "bench": []}
+    event.update(_mod._summarize_comp(roster, builds, "me"))
+    html = _mod.templates.get_template("partials/roster.html").render(event=event)
+    assert "Intended Comp" in html
+    assert _icon("T4_2H_MACE") in html  # glance strip icon (render API)
+    assert "Hallowfall" in html and "×2" in html  # duplicate weapons grouped
+    assert "You are assigned" in html and "Heavy Mace" in html
+    assert "OPEN" in html  # unfilled intended slot stays visible
+
+
+def test_caller_page_has_comp_builder_preview_and_recent_comp():
+    from weapons import WEAPON_CATALOG
+    html = _mod.templates.get_template("caller.html").render(
+        user={"discord_id": "caller1", "username": "Caller", "is_shotcaller": True},
+        flash=None, weapons=WEAPON_CATALOG, presets=[],
+        recent_events=[{"id": TEST_EVENT_ID, "title": "Midnight Brawl",
+                        "created_by": "caller1", "is_completed": False,
+                        "roster": [{"weapon": "Heavy Mace"}, {"weapon": "Hallowfall"}]}],
+    )
+    assert "Intended comp preview" in html and 'id="comp-preview"' in html
+    assert "slot-weapon-select" in html
+    assert _icon(WEAPON_CATALOG[0]["item_id"]) in html  # per-slot builder icon
+    assert "2-slot comp" in html and "Heavy Mace" in html  # recent event shows its intended comp

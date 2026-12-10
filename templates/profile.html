@@ -11,31 +11,34 @@
 
   <form hx-post="/profile/save" hx-target="#toast" hx-swap="innerHTML">
     <label>1st Choice</label>
-    <select name="choice_1" required>
-      {% for w in weapons %}
-        <option value="{{ w.name }}" {% if builds.choice_1 == w.name %}selected{% endif %}>
-          {{ w.role }} — {{ w.name }}
-        </option>
-      {% endfor %}
-    </select>
+    <div class="weapon-pick">
+      <img id="icon-choice_1" alt="" width="40" height="40" style="vertical-align:middle" onerror="this.style.display='none'" {% if builds and builds.choice_1 %}src="https://render.albiononline.com/v1/item/{{ builds.choice_1 | weapon_item_id }}.png?size=64"{% endif %}>
+      <select name="choice_1" class="weapon-select" data-icon-target="icon-choice_1" required>
+        {% for w in weapons %}
+          <option value="{{ w.name }}" data-icon="https://render.albiononline.com/v1/item/{{ w.item_id }}.png?size=64" {% if builds and builds.choice_1 == w.name %}selected{% endif %}>{{ w.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
 
     <label>2nd Choice</label>
-    <select name="choice_2" required>
-      {% for w in weapons %}
-        <option value="{{ w.name }}" {% if builds.choice_2 == w.name %}selected{% endif %}>
-          {{ w.role }} — {{ w.name }}
-        </option>
-      {% endfor %}
-    </select>
+    <div class="weapon-pick">
+      <img id="icon-choice_2" alt="" width="40" height="40" style="vertical-align:middle" onerror="this.style.display='none'" {% if builds and builds.choice_2 %}src="https://render.albiononline.com/v1/item/{{ builds.choice_2 | weapon_item_id }}.png?size=64"{% endif %}>
+      <select name="choice_2" class="weapon-select" data-icon-target="icon-choice_2" required>
+        {% for w in weapons %}
+          <option value="{{ w.name }}" data-icon="https://render.albiononline.com/v1/item/{{ w.item_id }}.png?size=64" {% if builds and builds.choice_2 == w.name %}selected{% endif %}>{{ w.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
 
     <label>3rd Choice</label>
-    <select name="choice_3" required>
-      {% for w in weapons %}
-        <option value="{{ w.name }}" {% if builds.choice_3 == w.name %}selected{% endif %}>
-          {{ w.role }} — {{ w.name }}
-        </option>
-      {% endfor %}
-    </select>
+    <div class="weapon-pick">
+      <img id="icon-choice_3" alt="" width="40" height="40" style="vertical-align:middle" onerror="this.style.display='none'" {% if builds and builds.choice_3 %}src="https://render.albiononline.com/v1/item/{{ builds.choice_3 | weapon_item_id }}.png?size=64"{% endif %}>
+      <select name="choice_3" class="weapon-select" data-icon-target="icon-choice_3" required>
+        {% for w in weapons %}
+          <option value="{{ w.name }}" data-icon="https://render.albiononline.com/v1/item/{{ w.item_id }}.png?size=64" {% if builds and builds.choice_3 == w.name %}selected{% endif %}>{{ w.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
 
     <div class="group">
       <button type="submit">Save Builds</button>
@@ -48,4 +51,20 @@
     </p>
   {% endif %}
 </section>
+
+<script>
+  function syncIcon(select) {
+    const img = document.getElementById(select.dataset.iconTarget);
+    const opt = select.options[select.selectedIndex];
+    if (img && opt && opt.dataset.icon) {
+      img.src = opt.dataset.icon;
+      img.alt = opt.value;
+      img.style.display = '';
+    }
+  }
+  document.querySelectorAll('.weapon-select').forEach((sel) => {
+    syncIcon(sel);
+    sel.addEventListener('change', () => syncIcon(sel));
+  });
+</script>
 {% endblock %}

@@ -31,61 +31,8 @@
     {% endif %}
   </div>
 
-  <!-- Live Roster -->
-  <h3>Live Roster</h3>
-  <div id="roster">
-  <table>
-    <thead>
-      <tr>
-        <th>#</th>
-        <th>Icon</th>
-        <th>Role / Weapon</th>
-        <th>Assigned</th>
-        <th>Badge</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for slot in event.roster %}
-        <tr class="{{ 'locked' if slot.locked else '' }}">
-          <td>{{ slot.slot_idx + 1 }}</td>
-          <td>
-            <img src="https://albiononline.com{{ slot.item_id }}.png?size=64"
-                 alt="{{ slot.weapon }}"
-                 loading="lazy"
-                 style="width:32px;height:32px">
-          </td>
-          <td>{{ slot.weapon }} <span class="role">{{ slot.role|default('DPS') }}</span></td>
-          <td>
-            {% if slot.discord_id %}
-              <span class="discord-id">{{ slot.assigned_username or slot.discord_id }}</span>
-            {% else %}
-              <span class="open">OPEN</span>
-            {% endif %}
-          </td>
-          <td>
-            {% if slot.choice_rank %}
-              <span class="badge choice{{ slot.choice_rank }}">#{{ slot.choice_rank }}</span>
-            {% elif slot.locked %}
-              <span class="badge locked">LOCKED</span>
-            {% else %}
-              <span class="badge open">OPEN</span>
-            {% endif %}
-          </td>
-        </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-
-  <!-- Bench / Unassigned -->
-  <h3>Bench / Unassigned</h3>
-  <ul>
-    {% for player in event.bench %}
-      <li>{{ player.username }} ({{ player.discord_id }})</li>
-    {% else %}
-      <li>None on bench.</li>
-    {% endfor %}
-  </ul>
-  </div>
+  <!-- Intended comp + live roster: single partial so HTMX swaps refresh the comp strip too -->
+  {% include "partials/roster.html" %}
 </section>
 
 {% if user.is_shotcaller %}
@@ -104,9 +51,10 @@
       {% for slot in event.roster %}
         <form class="slot-control" hx-post="/event/{{ event.id }}/slot/{{ slot.slot_idx }}" hx-target="#roster" hx-swap="outerHTML">
           <label>Slot {{ slot.slot_idx + 1 }}:
-            <select name="weapon_override">
+            <img id="slot-icon-{{ slot.slot_idx }}" src="{{ slot.icon_url }}" alt="{{ slot.weapon }}" width="32" height="32" style="vertical-align:middle" onerror="this.style.display='none'">
+            <select name="weapon_override" class="slot-weapon-select" data-icon-target="slot-icon-{{ slot.slot_idx }}">
               {% for w in weapons %}
-                <option value="{{ w.name }}" {% if slot.weapon == w.name %}selected{% endif %}>{{ w.name }}</option>
+                <option value="{{ w.name }}" data-icon="https://render.albiononline.com/v1/item/{{ w.item_id }}.png?size=64" {% if slot.weapon == w.name %}selected{% endif %}>{{ w.name }}</option>
               {% endfor %}
             </select>
           </label>
@@ -126,5 +74,19 @@
       {% endfor %}
     </div>
   </section>
+
+  <script>
+    document.querySelectorAll('.slot-weapon-select').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const img = document.getElementById(sel.dataset.iconTarget);
+        const opt = sel.options[sel.selectedIndex];
+        if (img && opt && opt.dataset.icon) {
+          img.src = opt.dataset.icon;
+          img.alt = opt.value;
+          img.style.display = '';
+        }
+      });
+    });
+  </script>
 {% endif %}
 {% endblock %}
