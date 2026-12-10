@@ -228,8 +228,8 @@ async def health():
 # ---------------------------------------------------------------------------
 # Discord OAuth helpers (httpx)
 # ---------------------------------------------------------------------------
-DISCORD_AUTH_URL = "https://discord.com/api/oauth/authorize"
-DISCORD_TOKEN_URL = "https://discord.com/api/oauth/token"
+DISCORD_AUTH_URL = "https://discord.com/oauth2/authorize"
+DISCORD_TOKEN_URL = "https://discord.com/api/oauth2/token"
 
 
 async def discord_exchange_code(code: str) -> Dict[str, Any]:
