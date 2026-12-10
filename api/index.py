@@ -33,8 +33,24 @@ DISCORD_REDIRECT_URI = os.getenv("DISCORD_REDIRECT_URI", f"{APP_BASE_URL}/auth/c
 # ---------------------------------------------------------------------------
 # Supabase clients
 # ---------------------------------------------------------------------------
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_ANON_KEY)
-supabase_admin: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+def _make_client(url: str, key: str):
+    """Create a Supabase client, or None if env is missing/invalid.
+
+    Never crash at import time: on Vercel a module-level exception turns
+    every request into FUNCTION_INVOCATION_FAILED. With None clients the
+    landing page still renders and /api/health reports degraded (503)
+    instead of the whole function dying.
+    """
+    if not url or not key:
+        return None
+    try:
+        return create_client(url, key)
+    except Exception:
+        return None
+
+
+supabase: Client = _make_client(SUPABASE_URL, SUPABASE_ANON_KEY)
+supabase_admin: Client = _make_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
 
 # ---------------------------------------------------------------------------
 # Session serializer (signed, time-limited cookies)
@@ -46,7 +62,12 @@ SESSION_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
 # ---------------------------------------------------------------------------
 # Templates
 # ---------------------------------------------------------------------------
-templates = Jinja2Templates(directory="templates")
+# Absolute path relative to this file (repo_root/templates): the relative
+# "templates" only worked when CWD happened to be the repo root, and the
+# directory must be bundled into the Vercel function (see vercel.json
+# functions.includeFiles).
+_BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+templates = Jinja2Templates(directory=os.path.join(_BASE_DIR, "templates"))
 
 # ---------------------------------------------------------------------------
 # FastAPI app
