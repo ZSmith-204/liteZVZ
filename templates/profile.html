@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block title %}Profile{% endblock %}
+
+{% block content %}
+<section>
+  <h2>My Builds</h2>
+  <p>Select your top 3 weapons. Shot callers use these to auto-fill rosters.</p>
+
+  <div id="toast"></div>
+
+  <form hx-post="/profile/save" hx-target="#toast" hx-swap="innerHTML">
+    <label>1st Choice</label>
+    <select name="choice_1" required>
+      {% for w in weapons %}
+        <option value="{{ w.name }}" {% if builds.choice_1 == w.name %}selected{% endif %}>
+          {{ w.role }} — {{ w.name }}
+        </option>
+      {% endfor %}
+    </select>
+
+    <label>2nd Choice</label>
+    <select name="choice_2" required>
+      {% for w in weapons %}
+        <option value="{{ w.name }}" {% if builds.choice_2 == w.name %}selected{% endif %}>
+          {{ w.role }} — {{ w.name }}
+        </option>
+      {% endfor %}
+    </select>
+
+    <label>3rd Choice</label>
+    <select name="choice_3" required>
+      {% for w in weapons %}
+        <option value="{{ w.name }}" {% if builds.choice_3 == w.name %}selected{% endif %}>
+          {{ w.role }} — {{ w.name }}
+        </option>
+      {% endfor %}
+    </select>
+
+    <div class="group">
+      <button type="submit">Save Builds</button>
+    </div>
+  </form>
+
+  {% if active_event %}
+    <p>
+      <a href="/event/{{ active_event.id }}">Go to active event: {{ active_event.title }}</a>
+    </p>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+
+{% block title %}{{ event.title }}{% endblock %}
+
+{% block content %}
+<section>
+  <h2>{{ event.title }}</h2>
+
+  <p>
+    Mass-Up Time: <span data-utc-time="{{ event.mass_time_iso }}" class="time-utc"></span>
+    (auto-converted to your local timezone)
+  </p>
+  {% if event.description %}
+    <p><strong>Description:</strong> {{ event.description }}</p>
+  {% endif %}
+
+  <!-- Member action / Sign Up toggle -->
+  <div id="member-action">
+    {% if user.has_builds and user.discord_id in event.signed_up_discord_ids %}
+      <form hx-post="/event/{{ event.id }}/signup" hx-target="#member-action" hx-swap="innerHTML" style="display:inline">
+        <button type="submit" name="action" value="leave">Leave Event</button>
+      </form>
+    {% elif user.has_builds %}
+      <form hx-post="/event/{{ event.id }}/signup" hx-target="#member-action" hx-swap="innerHTML" style="display:inline">
+        <button type="submit" name="action" value="sign">Sign Up</button>
+      </form>
+    {% else %}
+      <p>
+        <a href="/profile?next={{ event.id }}" class="button">Sign Up</a> — please set your 1st/2nd/3rd weapon choice first.
+      </p>
+    {% endif %}
+  </div>
+
+  <!-- Live Roster -->
+  <h3>Live Roster</h3>
+  <div id="roster">
+  <table>
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>Icon</th>
+        <th>Role / Weapon</th>
+        <th>Assigned</th>
+        <th>Badge</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for slot in event.roster %}
+        <tr class="{{ 'locked' if slot.locked else '' }}">
+          <td>{{ slot.slot_idx + 1 }}</td>
+          <td>
+            <img src="https://albiononline.com{{ slot.item_id }}.png?size=64"
+                 alt="{{ slot.weapon }}"
+                 loading="lazy"
+                 style="width:32px;height:32px">
+          </td>
+          <td>{{ slot.weapon }} <span class="role">{{ slot.role|default('DPS') }}</span></td>
+          <td>
+            {% if slot.discord_id %}
+              <span class="discord-id">{{ slot.assigned_username or slot.discord_id }}</span>
+            {% else %}
+              <span class="open">OPEN</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if slot.choice_rank %}
+              <span class="badge choice{{ slot.choice_rank }}">#{{ slot.choice_rank }}</span>
+            {% elif slot.locked %}
+              <span class="badge locked">LOCKED</span>
+            {% else %}
+              <span class="badge open">OPEN</span>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <!-- Bench / Unassigned -->
+  <h3>Bench / Unassigned</h3>
+  <ul>
+    {% for player in event.bench %}
+      <li>{{ player.username }} ({{ player.discord_id }})</li>
+    {% else %}
+      <li>None on bench.</li>
+    {% endfor %}
+  </ul>
+  </div>
+</section>
+
+{% if user.is_shotcaller %}
+  <section class="caller-controls">
+    <h3>Caller Controls</h3>
+    <form hx-post="/event/{{ event.id }}/autofill" hx-target="#roster" hx-swap="outerHTML" method="post">
+      <button type="submit">Auto-Fill Roster</button>
+    </form>
+    <form hx-post="/event/{{ event.id }}/ping" hx-target="#ping-notification" hx-swap="afterend" method="post">
+      <button type="submit">Ping Assigned Roster</button>
+    </form>
+    <div id="ping-notification"></div>
+
+    <p>Per-slot overrides and locking:</p>
+    <div>
+      {% for slot in event.roster %}
+        <form class="slot-control" hx-post="/event/{{ event.id }}/slot/{{ slot.slot_idx }}" hx-target="#roster" hx-swap="outerHTML">
+          <label>Slot {{ slot.slot_idx + 1 }}:
+            <select name="weapon_override">
+              {% for w in weapons %}
+                <option value="{{ w.name }}" {% if slot.weapon == w.name %}selected{% endif %}>{{ w.name }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>Assign:
+            <select name="discord_id">
+              <option value="">OPEN</option>
+              {% for p in event.signed_players %}
+                <option value="{{ p.discord_id }}" {% if slot.discord_id == p.discord_id %}selected{% endif %}>{{ p.username }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>
+            <input type="checkbox" name="locked" {% if slot.locked %}checked{% endif %}> Lock Slot
+          </label>
+          <button type="submit">Save Slot</button>
+        </form>
+      {% endfor %}
+    </div>
+  </section>
+{% endif %}
+{% endblock %}

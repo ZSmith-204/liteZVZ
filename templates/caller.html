@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+
+{% block title %}Caller{% endblock %}
+
+{% block content %}
+<section>
+  <h2>Shot Caller Center</h2>
+
+  <!-- Create Event -->
+  <form method="post" action="/caller">
+    <div class="form-group">
+      <label for="title">Event Title</label>
+      <input type="text" id="title" name="title" required placeholder="e.g. 'Midnight Brawl'">
+    </div>
+    <div class="form-group">
+      <label for="mass_time">Mass-Up Time (UTC)</label>
+      <input type="datetime-local" id="mass_time" name="mass_time" required>
+    </div>
+    <div class="form-group">
+      <label for="webhook_channel">Webhook Channel</label>
+      <select id="webhook_channel" name="webhook_channel">
+        <option value="general">General (configured webhook)</option>
+      </select>
+    </div>
+
+    <div class="form-group">
+      <label for="preset_id">Load Comp Preset (optional)</label>
+      <select id="preset_id" name="preset_id">
+        <option value="">None — use builder below</option>
+        {% for p in presets %}
+          <option value="{{ p.id }}">{{ p.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <fieldset>
+      <legend>Comp Builder</legend>
+      <div id="slots">
+        <div class="slot-row">
+          <select name="slot_weapon">
+            {% for w in weapons %}
+              <option value="{{ w.name }}">{{ w.role }} — {{ w.name }}</option>
+            {% endfor %}
+          </select>
+          <button type="button" class="remove-slot secondary">Remove</button>
+        </div>
+      </div>
+      <button type="button" id="add-slot" class="secondary">Add Slot</button>
+    </fieldset>
+
+    <div class="group">
+      <button type="submit">Create Event</button>
+    </div>
+  </form>
+
+  <hr style="margin:1rem 0">
+
+  <!-- Save Preset -->
+  <form method="post" action="/caller/presets" id="save-preset-form">
+    <div class="form-group">
+      <label for="preset_name">Save current builder as preset</label>
+      <input type="text" id="preset_name" name="name" required placeholder="e.g. '20-Man Brawl'">
+      <input type="hidden" id="slots_json" name="slots_json" value="">
+    </div>
+    <button type="submit" class="secondary">Save Preset</button>
+  </form>
+
+  <hr style="margin:1rem 0">
+
+  <!-- Recent Events -->
+  <h3>Recent Events</h3>
+  <ul>
+    {% for ev in recent_events %}
+      <li>
+        <a href="/event/{{ ev.id }}">{{ ev.title }}</a>
+        — {{ ev.created_by }}
+        {% if ev.is_completed %}
+          <span class="badge">Completed</span>
+        {% else %}
+          <form method="post" action="/caller/events/{{ ev.id }}/complete" style="display:inline">
+            <button type="submit" class="secondary">Mark Completed (Award Attendance)</button>
+          </form>
+        {% endif %}
+      </li>
+    {% else %}
+      <li>No events yet.</li>
+    {% endfor %}
+  </ul>
+</section>
+
+<script>
+  const PRESETS = {{ presets|tojson }};
+  const WEAPONS = {{ weapons|tojson }};
+  const slotsEl = document.getElementById('slots');
+
+  function slotRow(weapon) {
+    const div = document.createElement('div');
+    div.className = 'slot-row';
+    const sel = document.createElement('select');
+    sel.name = 'slot_weapon';
+    WEAPONS.forEach(w => {
+      const opt = document.createElement('option');
+      opt.value = w.name;
+      opt.textContent = w.role + ' — ' + w.name;
+      if (w.name === weapon) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'remove-slot secondary';
+    btn.textContent = 'Remove';
+    div.appendChild(sel);
+    div.appendChild(btn);
+    return div;
+  }
+
+  document.getElementById('add-slot').addEventListener('click', () => {
+    slotsEl.appendChild(slotRow(null));
+  });
+
+  slotsEl.addEventListener('click', (e) => {
+    if (e.target.classList.contains('remove-slot')) {
+      const row = e.target.closest('.slot-row');
+      if (slotsEl.querySelectorAll('.slot-row').length > 1) row.remove();
+    }
+  });
+
+  document.getElementById('preset_id').addEventListener('change', (e) => {
+    const preset = PRESETS.find(p => String(p.id) === e.target.value);
+    if (!preset) return;
+    slotsEl.innerHTML = '';
+    (preset.slots || []).forEach(s => {
+      const name = (typeof s === 'string') ? s : (s.weapon || '');
+      slotsEl.appendChild(slotRow(name));
+    });
+    if (!slotsEl.children.length) slotsEl.appendChild(slotRow(null));
+  });
+
+  document.getElementById('save-preset-form').addEventListener('submit', () => {
+    const values = [...slotsEl.querySelectorAll('select[name="slot_weapon"]')].map(s => s.value);
+    document.getElementById('slots_json').value = JSON.stringify(values);
+  });
+</script>
+{% endblock %}

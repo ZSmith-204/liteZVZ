@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+
+{% block title %}Sign in{% endblock %}
+
+{% block content %}
+<section>
+  <h1>Albion Guild CTA & Comp Manager</h1>
+  <p>Call-to-arms signups, automatic party composition slotting, and Discord reminders — zero training required.</p>
+
+  {% if next_url %}
+    <p>You'll be redirected to your event after logging in.</p>
+  {% endif %}
+
+  <a href="/auth/discord{% if next_url %}?next={{ next_url }}{% endif %}" role="button">Sign in with Discord</a>
+</section>
+{% endblock %}

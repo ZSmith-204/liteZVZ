@@ -1,0 +1,52 @@
+<!-- templates/partials/roster.html -->
+<div id="roster">
+<table>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Icon</th>
+      <th>Role / Weapon</th>
+      <th>Assigned</th>
+      <th>Badge</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for slot in event.roster %}
+      <tr class="{{ 'locked' if slot.locked else '' }}">
+        <td>{{ slot.slot_idx + 1 }}</td>
+        <td>
+          <img src="https://albiononline.com{{ slot.item_id }}.png?size=64"
+               alt="{{ slot.weapon }}"
+               loading="lazy"
+               style="width:32px;height:32px">
+        </td>
+        <td>{{ slot.weapon }} <span class="role">{{ slot.role|default('DPS') }}</span></td>
+        <td>
+          {% if slot.discord_id %}
+            <span class="discord-id">{{ slot.assigned_username or slot.discord_id }}</span>
+          {% else %}
+            <span class="open">OPEN</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if slot.choice_rank %}
+            <span class="badge choice{{ slot.choice_rank }}">#{{ slot.choice_rank }}</span>
+          {% elif slot.locked %}
+            <span class="badge locked">LOCKED</span>
+          {% else %}
+            <span class="badge open">OPEN</span>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+<h3>Bench / Unassigned</h3>
+<ul>
+  {% for player in event.bench %}
+    <li>{{ player.username }} ({{ player.discord_id }})</li>
+  {% else %}
+    <li>None on bench.</li>
+  {% endfor %}
+</ul>
+</div>

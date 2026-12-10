@@ -1,0 +1,63 @@
+-- Albion Comp Manager - Supabase schema
+-- Source: spec.md section 4 (Database Schema)
+-- Includes RLS policies (directory structure notes "Database tables and RLS policies")
+
+-- 1. Players table (linked to Supabase Auth Discord provider)
+create table players (
+  discord_id text primary key,
+  username text not null,
+  avatar_url text,
+  is_shotcaller boolean default false,
+  ctas_attended int default 0,
+  created_at timestamptz default now()
+);
+
+-- 2. Member preferred weapons (1st, 2nd, 3rd choice)
+create table player_builds (
+  discord_id text primary key references players(discord_id) on delete cascade,
+  choice_1 text,
+  choice_2 text,
+  choice_3 text,
+  updated_at timestamptz default now()
+);
+
+-- 3. Reusable comp templates
+create table comp_presets (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  slots jsonb not null -- e.g. ["Heavy Mace", "Locus", "Hallowfall", "Permafrost"]
+);
+
+-- 4. CTA Events
+create table events (
+  id uuid primary key default gen_random_uuid(),
+  title text not null,
+  mass_time timestamptz not null,
+  created_by text references players(discord_id),
+  roster jsonb not null, -- list of dicts: {"slot_idx": 0, "weapon": "...", "discord_id": null, "locked": false}
+  is_completed boolean default false,
+  created_at timestamptz default now()
+);
+
+-- 5. Event Signups
+create table event_signups (
+  event_id uuid references events(id) on delete cascade,
+  discord_id text references players(discord_id) on delete cascade,
+  signed_up_at timestamptz default now(),
+  primary key (event_id, discord_id)
+);
+
+-- Row Level Security
+-- Enable RLS on all tables. Writes go through the service role (bypasses RLS);
+-- reads are currently open (true) to keep the app functional at zero cost.
+alter table players enable row level security;
+alter table player_builds enable row level security;
+alter table comp_presets enable row level security;
+alter table events enable row level security;
+alter table event_signups enable row level security;
+
+create policy "players_select_all" on players for select using (true);
+create policy "player_builds_select_all" on player_builds for select using (true);
+create policy "comp_presets_select_all" on comp_presets for select using (true);
+create policy "events_select_all" on events for select using (true);
+create policy "event_signups_select_all" on event_signups for select using (true);

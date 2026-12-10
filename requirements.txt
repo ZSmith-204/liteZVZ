@@ -1,0 +1,9 @@
+# Lightweight Python dependencies (Vercel cold-start friendly)
+# Keep minimal: no pandas, numpy, discord.py, or other heavy data-science / bot SDKs.
+fastapi
+jinja2
+supabase
+httpx
+itsdangerous
+python-multipart
+uvicorn

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Albion Guild CTA & Comp Manager{% endblock %}</title>
+  <!-- Pico CSS (CDN, no build step) -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
+  <!-- HTMX (CDN) -->
+  <script src="https://unpkg.com/htmx.org@2.0.0" crossorigin="anonymous"></script>
+  <script>
+    // Auto-convert UTC timestamps to viewer's local timezone.
+    document.addEventListener('DOMContentLoaded', () => {
+      document.querySelectorAll('[data-utc-time]').forEach(el => {
+        const raw = el.getAttribute('data-utc-time');
+        if (raw) {
+          const d = new Date(raw);
+          if (!isNaN(d)) el.textContent = d.toLocaleString(undefined, {timeZoneName: 'short'});
+        }
+      });
+    });
+  </script>
+  {% block extra_head %}{% endblock %}
+</head>
+<body>
+  <header class="container">
+    <nav>
+      <strong>Albion CTA & Comp Manager</strong>
+      <ul>
+        {% if user %}
+          <li><a href="/profile">Profile</a></li>
+          {% if user.is_shotcaller %}
+            <li><a href="/caller">Caller</a></li>
+          {% endif %}
+          <li><a href="/auth/logout">Logout</a></li>
+        {% else %}
+          <li><a href="/auth/discord">Sign in with Discord</a></li>
+        {% endif %}
+      </ul>
+    </nav>
+  </header>
+
+  <main class="container">
+    {% if flash %}
+      <article class="toast" style="position:fixed;top:1rem;right:1rem;z-index:1000;">
+        <p>{{ flash }}</p>
+      </article>
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="container">
+    <small>Albion Guild CTA &amp; Comp Manager</small>
+  </footer>
+</body>
+</html>

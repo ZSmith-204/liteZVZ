@@ -1,0 +1,653 @@
+"""
+FastAPI entrypoint for Albion Guild CTA & Comp Manager.
+Vercel Serverless Function - all traffic routed here via vercel.json.
+"""
+import os
+import sys
+
+# Allow sibling imports (weapons/autofill/discord_webhook) whether this module
+# is run as `api.index` (uvicorn/Vercel package style) or as a loose file.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import httpx
+from typing import Optional, Dict, Any
+from fastapi import FastAPI, Request, Depends, HTTPException, status
+from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse, Response
+from fastapi.templating import Jinja2Templates
+from supabase import create_client, Client
+from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
+
+# ---------------------------------------------------------------------------
+# Environment
+# ---------------------------------------------------------------------------
+SUPABASE_URL = os.getenv("SUPABASE_URL", "")
+SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "")
+SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+APP_SECRET_KEY = os.getenv("APP_SECRET_KEY", "dev-secret-change-me")
+APP_BASE_URL = os.getenv("APP_BASE_URL", "http://localhost:3000")
+DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
+DISCORD_CLIENT_ID = os.getenv("DISCORD_CLIENT_ID", "")
+DISCORD_CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "")
+DISCORD_REDIRECT_URI = os.getenv("DISCORD_REDIRECT_URI", f"{APP_BASE_URL}/auth/callback")
+
+# ---------------------------------------------------------------------------
+# Supabase clients
+# ---------------------------------------------------------------------------
+supabase: Client = create_client(SUPABASE_URL, SUPABASE_ANON_KEY)
+supabase_admin: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+
+# ---------------------------------------------------------------------------
+# Session serializer (signed, time-limited cookies)
+# ---------------------------------------------------------------------------
+session_serializer = URLSafeTimedSerializer(APP_SECRET_KEY)
+SESSION_COOKIE_NAME = "session"
+SESSION_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
+
+# ---------------------------------------------------------------------------
+# Templates
+# ---------------------------------------------------------------------------
+templates = Jinja2Templates(directory="templates")
+
+# ---------------------------------------------------------------------------
+# FastAPI app
+# ---------------------------------------------------------------------------
+app = FastAPI(title="Albion Guild CTA & Comp Manager")
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def get_user_from_db(discord_id: str) -> Optional[Dict[str, Any]]:
+    """Fetch a player record from Supabase by discord_id."""
+    try:
+        resp = supabase.table("players").select("*").eq("discord_id", discord_id).limit(1).execute()
+        if resp.data:
+            return resp.data[0]
+    except Exception:
+        pass
+    return None
+
+
+def get_player_builds(discord_id: str) -> Optional[Dict[str, Optional[str]]]:
+    """Fetch player_builds for a discord_id, or None if missing."""
+    try:
+        resp = supabase.table("player_builds").select("*").eq("discord_id", discord_id).limit(1).execute()
+        if resp.data:
+            return resp.data[0]
+    except Exception:
+        pass
+    return None
+
+
+def _rows(resp) -> list:
+    return resp.data or []
+
+
+def get_event_by_id(event_id: str) -> Optional[Dict[str, Any]]:
+    try:
+        resp = supabase.table("events").select("*").eq("id", event_id).limit(1).execute()
+        return resp.data[0] if resp.data else None
+    except Exception:
+        return None
+
+
+def enrich_event(event: Dict[str, Any]) -> Dict[str, Any]:
+    """Add signed_up_discord_ids, bench, and slot display fields (item_id/role/choice_rank)."""
+    from datetime import datetime
+    from weapons import WEAPON_CATALOG, get_item_id
+
+    weapon_by_name = {w["name"]: w for w in WEAPON_CATALOG}
+    try:
+        signup_rows = _rows(supabase.table("event_signups").select("discord_id")
+                            .eq("event_id", event["id"]).execute())
+    except Exception:
+        signup_rows = []
+    signed_ids = [r["discord_id"] for r in signup_rows if r.get("discord_id")]
+
+    players, builds = {}, {}
+    if signed_ids:
+        try:
+            players = {p["discord_id"]: p for p in _rows(
+                supabase.table("players").select("*").in_("discord_id", signed_ids).execute())}
+            builds = {b["discord_id"]: b for b in _rows(
+                supabase.table("player_builds").select("*").in_("discord_id", signed_ids).execute())}
+        except Exception:
+            pass
+
+    roster, assigned = [], set()
+    for slot in event.get("roster") or []:
+        slot = dict(slot)
+        weapon = slot.get("weapon", "")
+        info = weapon_by_name.get(weapon, {})
+        slot["item_id"] = info.get("item_id") or get_item_id(weapon)
+        slot["role"] = info.get("role", "")
+        pid = slot.get("discord_id")
+        slot["assigned_username"] = players.get(pid, {}).get("username") if pid else None
+        rank = None
+        if pid and pid in builds:
+            for i, key in enumerate(("choice_1", "choice_2", "choice_3"), 1):
+                if builds[pid].get(key) == weapon:
+                    rank = i
+                    break
+        slot.setdefault("choice_rank", rank)
+        if pid:
+            assigned.add(pid)
+        roster.append(slot)
+
+    raw_time = event.get("mass_time")
+    try:
+        mass_dt = raw_time if isinstance(raw_time, datetime) else datetime.fromisoformat(str(raw_time).replace("Z", "+00:00"))
+        mass_iso = mass_dt.isoformat()
+    except Exception:
+        mass_iso = str(raw_time or "")
+
+    enriched = dict(event)
+    enriched.update(roster=roster, mass_time_iso=mass_iso,
+                    signed_up_discord_ids=signed_ids,
+                    signed_players=[players[p] for p in signed_ids if p in players],
+                    bench=[players[p] for p in signed_ids if p not in assigned and p in players])
+    return enriched
+
+
+async def get_current_user(request: Request) -> Optional[Dict[str, Any]]:
+    """Return the logged-in player dict (fresh from DB), or None."""
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        return None
+    try:
+        data = session_serializer.loads(token, max_age=SESSION_MAX_AGE)
+        if not isinstance(data, dict) or "discord_id" not in data:
+            return None
+    except (BadSignature, SignatureExpired):
+        return None
+    return get_user_from_db(data["discord_id"])
+
+
+async def require_user(request: Request) -> Dict[str, Any]:
+    """Dependency that requires a logged-in user; redirects to /?next=... if missing."""
+    user = await get_current_user(request)
+    if not user:
+        next_url = str(request.url)
+        raise HTTPException(
+            status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+            headers={"location": f"/?next={next_url}"}
+        )
+    return user
+
+
+async def require_shotcaller(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    """Dependency that requires a shot-caller flag on the user record."""
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+            headers={"location": "/"}
+        )
+    if not user.get("is_shotcaller"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden: shot-caller only")
+    return user
+
+
+def create_session_token(user: Dict[str, Any]) -> str:
+    """Create a signed session token for a user dict."""
+    return session_serializer.dumps(dict(user))
+
+
+# ---------------------------------------------------------------------------
+# Health endpoint (Keep Supabase awake)
+# ---------------------------------------------------------------------------
+@app.get("/api/health")
+async def health():
+    """Lightweight health check: SELECT 1 against Supabase (keeps free tier awake)."""
+    try:
+        supabase.table("players").select("discord_id").limit(1).execute()
+        return {"status": "ok"}
+    except Exception as exc:
+        return JSONResponse({"status": "degraded", "error": str(exc)}, status_code=503)
+
+
+# ---------------------------------------------------------------------------
+# Discord OAuth helpers (httpx)
+# ---------------------------------------------------------------------------
+DISCORD_AUTH_URL = "https://discord.com/api/oauth/authorize"
+DISCORD_TOKEN_URL = "https://discord.com/api/oauth/token"
+
+
+async def discord_exchange_code(code: str) -> Dict[str, Any]:
+    """Exchange an OAuth code for an access token, then fetch the user."""
+    async with httpx.AsyncClient() as client:
+        resp = await client.post(
+            DISCORD_TOKEN_URL,
+            data={
+                "grant_type": "authorization_code",
+                "client_id": DISCORD_CLIENT_ID,
+                "client_secret": DISCORD_CLIENT_SECRET,
+                "code": code,
+                "redirect_uri": DISCORD_REDIRECT_URI,
+            },
+        )
+        resp.raise_for_status()
+        token = resp.json().get("access_token")
+        resp = await client.get(
+            "https://discord.com/api/users/@me",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+
+# ---------------------------------------------------------------------------
+# Route: / (auth & smart redirect)
+# ---------------------------------------------------------------------------
+@app.get("/", response_class=HTMLResponse)
+async def root(request: Request):
+    user = await get_current_user(request)
+    next_url = request.query_params.get("next")
+
+    if not user:
+        # Unauthenticated: render landing (sign-in with Discord).
+        return templates.TemplateResponse(
+            request, "landing.html",
+            {"user": None, "flash": None, "next_url": next_url},
+        )
+
+    # Authenticated redirect logic:
+    # 1. next param -> redirect to next
+    if next_url:
+        return RedirectResponse(url=next_url)
+
+    # 2. no saved weapons -> /profile
+    builds = get_player_builds(user.get("discord_id"))
+    if not builds or not any(builds.get(k) for k in ("choice_1", "choice_2", "choice_3")):
+        return RedirectResponse(url="/profile")
+
+    # 3. is_shotcaller -> /caller
+    if user.get("is_shotcaller"):
+        return RedirectResponse(url="/caller")
+
+    # 4. else -> /profile
+    return RedirectResponse(url="/profile")
+
+
+# ---------------------------------------------------------------------------
+# Route: /profile - Member Weapon Preferences
+# ---------------------------------------------------------------------------
+@app.get("/profile", response_class=HTMLResponse)
+async def profile(request: Request, user: Optional[Dict[str, Any]] = Depends(get_current_user)):
+    """Show member's weapon preference builds."""
+    if not user:
+        return RedirectResponse(url="/?next=/profile", status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+    builds = get_player_builds(user["discord_id"])
+    # Import weapons catalog here to avoid circular imports
+    from weapons import WEAPON_CATALOG
+    # Check for flash message in header or cookie
+    flash = request.headers.get("X-Flash-Message")
+    return templates.TemplateResponse(
+        request, "profile.html",
+        {
+            "user": user,
+            "builds": builds,
+            "weapons": WEAPON_CATALOG,
+            "flash": flash,
+        },
+    )
+
+
+@app.post("/profile/save", response_class=HTMLResponse)
+async def profile_save(request: Request, user: Optional[Dict[str, Any]] = Depends(get_current_user)):
+    """Save member's 1st/2nd/3rd weapon choices."""
+    if not user:
+        return RedirectResponse(url="/?next=/profile", status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+    form = await request.form()
+    choice_1 = form.get("choice_1")
+    choice_2 = form.get("choice_2")
+    choice_3 = form.get("choice_3")
+
+    # Save to Supabase
+    discord_id = user["discord_id"]
+    try:
+        supabase.table("player_builds").upsert({
+            "discord_id": discord_id,
+            "choice_1": choice_1,
+            "choice_2": choice_2,
+            "choice_3": choice_3,
+        }).execute()
+        flash = "Builds saved!"
+    except Exception as exc:
+        flash = f"Save failed: {exc}"
+
+    # Redirect back with flash message (HTMX expects fragment if HX-Request)
+    next_url = request.query_params.get("next", "/profile")
+    if request.headers.get("HX-Request"):
+        # Return toast fragment for HTMX
+        return HTMLResponse(f'<p class="toast">{flash}</p>')
+    
+    resp = RedirectResponse(url=next_url)
+    return resp
+
+
+# ---------------------------------------------------------------------------
+# Route: /event/{uuid} — signup page & live roster (7a: GET only)
+# ---------------------------------------------------------------------------
+@app.get("/event/{event_id}", response_class=HTMLResponse)
+async def event_page(request: Request, event_id: str,
+                     user: Optional[Dict[str, Any]] = Depends(get_current_user)):
+    if not user:
+        return RedirectResponse(url=f"/?next=/event/{event_id}")
+    raw = get_event_by_id(event_id)
+    if not raw:
+        raise HTTPException(status_code=404, detail="Event not found")
+    builds = get_player_builds(user["discord_id"]) or {}
+    view_user = dict(user)
+    view_user["has_builds"] = any(builds.get(k) for k in ("choice_1", "choice_2", "choice_3"))
+    from weapons import WEAPON_CATALOG
+    return templates.TemplateResponse(request, "event.html", {
+        "user": view_user, "flash": None,
+        "event": enrich_event(raw), "weapons": WEAPON_CATALOG,
+    })
+
+
+def _save_roster(event_id: str, roster: list) -> None:
+    supabase_admin.table("events").update({"roster": roster}).eq("id", event_id).execute()
+
+
+def _roster_response(request: Request, event_id: str):
+    enriched = enrich_event(get_event_by_id(event_id))
+    if request.headers.get("HX-Request"):
+        return templates.TemplateResponse(request, "partials/roster.html",
+                                          {"event": enriched})
+    return RedirectResponse(url=f"/event/{event_id}")
+
+
+def _toggle_fragment(event_id: str, signed: bool) -> HTMLResponse:
+    if signed:
+        btn = f'<button type="submit" name="action" value="leave">Leave Event</button>'
+    else:
+        btn = f'<button type="submit" name="action" value="sign">Sign Up</button>'
+    return HTMLResponse(
+        f'<form hx-post="/event/{event_id}/signup" hx-target="#member-action" '
+        f'hx-swap="innerHTML" style="display:inline">{btn}</form>')
+
+
+@app.post("/event/{event_id}/signup")
+async def event_signup(request: Request, event_id: str,
+                       user: Optional[Dict[str, Any]] = Depends(get_current_user)):
+    if not user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    builds = get_player_builds(user["discord_id"]) or {}
+    if not any(builds.get(k) for k in ("choice_1", "choice_2", "choice_3")):
+        return HTMLResponse(
+            f'<p><a href="/profile?next={event_id}" class="button">Sign Up</a> — set your weapons first.</p>')
+    form = await request.form()
+    action = form.get("action", "sign")
+    if action == "leave":
+        supabase_admin.table("event_signups").delete().eq("event_id", event_id) \
+            .eq("discord_id", user["discord_id"]).execute()
+        signed = False
+    else:
+        supabase_admin.table("event_signups").upsert(
+            {"event_id": event_id, "discord_id": user["discord_id"]}).execute()
+        signed = True
+    if request.headers.get("HX-Request"):
+        return _toggle_fragment(event_id, signed)
+    return RedirectResponse(url=f"/event/{event_id}")
+
+
+@app.post("/event/{event_id}/autofill")
+async def event_autofill(request: Request, event_id: str,
+                         caller: Dict[str, Any] = Depends(require_shotcaller)):
+    from autofill import AutofillEngine
+    raw = get_event_by_id(event_id)
+    if not raw:
+        raise HTTPException(status_code=404, detail="Event not found")
+    try:
+        signup_rows = _rows(supabase.table("event_signups").select("discord_id")
+                            .eq("event_id", event_id).execute())
+    except Exception:
+        signup_rows = []
+    signed_ids = [r["discord_id"] for r in signup_rows if r.get("discord_id")]
+    builds, ctas = {}, {}
+    if signed_ids:
+        for b in _rows(supabase.table("player_builds").select("*").in_("discord_id", signed_ids).execute()):
+            builds[b["discord_id"]] = b
+        for p in _rows(supabase.table("players").select("*").in_("discord_id", signed_ids).execute()):
+            ctas[p["discord_id"]] = p.get("ctas_attended") or 0
+    roster = [{k: s.get(k) for k in ("slot_idx", "weapon", "discord_id", "locked")}
+              for s in (raw.get("roster") or [])]
+    result = AutofillEngine(ctas).run(roster, signed_ids, builds)
+    _save_roster(event_id, result.assignments)
+    return _roster_response(request, event_id)
+
+
+@app.post("/event/{event_id}/slot/{slot_idx}")
+async def event_slot(request: Request, event_id: str, slot_idx: int,
+                     caller: Dict[str, Any] = Depends(require_shotcaller)):
+    raw = get_event_by_id(event_id)
+    if not raw:
+        raise HTTPException(status_code=404, detail="Event not found")
+    form = await request.form()
+    roster = [dict(s) for s in (raw.get("roster") or [])]
+    for slot in roster:
+        if slot.get("slot_idx") == slot_idx:
+            if form.get("weapon_override"):
+                slot["weapon"] = form["weapon_override"]
+            if "discord_id" in form:
+                slot["discord_id"] = form.get("discord_id") or None
+            slot["locked"] = form.get("locked") in ("on", "true", "True", True)
+            slot.pop("choice_rank", None)
+    _save_roster(event_id, roster)
+    return _roster_response(request, event_id)
+
+
+@app.post("/event/{event_id}/ping")
+async def event_ping(request: Request, event_id: str,
+                     caller: Dict[str, Any] = Depends(require_shotcaller)):
+    from discord_webhook import post_webhook
+    raw = get_event_by_id(event_id)
+    if not raw:
+        raise HTTPException(status_code=404, detail="Event not found")
+    assigned = [s.get("discord_id") for s in (raw.get("roster") or []) if s.get("discord_id")]
+    mentions = " ".join(f"<@{pid}>" for pid in dict.fromkeys(assigned))
+    if not mentions:
+        return HTMLResponse("<p>No assigned players to ping.</p>")
+    try:
+        code, _ = await post_webhook({"content": mentions})
+        msg = f"Pinged {len(set(assigned))} assigned player(s) (HTTP {code})."
+    except Exception as exc:
+        msg = f"Ping failed: {exc}"
+    return HTMLResponse(f"<p>{msg}</p>")
+
+
+# ---------------------------------------------------------------------------
+# Route: /caller — Shot Caller Command Center
+# ---------------------------------------------------------------------------
+@app.get("/caller", response_class=HTMLResponse)
+async def caller_page(request: Request,
+                      caller: Dict[str, Any] = Depends(require_shotcaller)):
+    try:
+        recent = _rows(supabase.table("events").select("*")
+                       .order("created_at", desc=True).limit(20).execute())
+    except Exception:
+        recent = []
+    try:
+        presets = _rows(supabase.table("comp_presets").select("*")
+                        .order("name").execute())
+    except Exception:
+        presets = []
+    from weapons import WEAPON_CATALOG
+    return templates.TemplateResponse(request, "caller.html", {
+        "user": caller, "flash": None,
+        "recent_events": recent, "presets": presets, "weapons": WEAPON_CATALOG,
+    })
+
+
+def _slot_names(slots) -> list:
+    names = []
+    for s in slots or []:
+        name = s if isinstance(s, str) else (s.get("weapon") if isinstance(s, dict) else None)
+        if name:
+            names.append(name)
+    return names
+
+
+@app.post("/caller")
+async def caller_create(request: Request,
+                        caller: Dict[str, Any] = Depends(require_shotcaller)):
+    import json as _json
+    from datetime import datetime, timezone
+    form = await request.form()
+    title = (form.get("title") or "").strip()
+    slot_weapons = [v for v in form.getlist("slot_weapon") if v]
+    if not slot_weapons and form.get("preset_id"):
+        try:
+            resp = supabase.table("comp_presets").select("*") \
+                .eq("id", form["preset_id"]).limit(1).execute()
+            if resp.data:
+                slot_weapons = _slot_names(resp.data[0].get("slots"))
+        except Exception:
+            pass
+    if not title or not form.get("mass_time") or not slot_weapons:
+        raise HTTPException(status_code=400,
+                            detail="Title, mass-up time, and at least one slot are required.")
+    try:
+        mass_dt = datetime.fromisoformat(str(form["mass_time"]).replace("Z", "+00:00"))
+        if mass_dt.tzinfo is None:
+            mass_dt = mass_dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid mass-up time.")
+    roster = [{"slot_idx": i, "weapon": w, "discord_id": None, "locked": False}
+              for i, w in enumerate(slot_weapons)]
+    resp = supabase_admin.table("events").insert({
+        "title": title, "mass_time": mass_dt.isoformat(),
+        "created_by": caller["discord_id"], "roster": roster,
+    }).execute()
+    if not resp.data:
+        raise HTTPException(status_code=500, detail="Failed to create event.")
+    event = resp.data[0]
+    event_link = f"{APP_BASE_URL}/event/{event['id']}"
+    try:
+        from discord_webhook import post_event_signup
+        await post_event_signup({**event, "event_link": event_link})
+    except Exception:
+        pass  # Event exists; webhook failure must not block the redirect.
+    return RedirectResponse(url=f"/event/{event['id']}", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.post("/caller/presets")
+async def caller_save_preset(request: Request,
+                             caller: Dict[str, Any] = Depends(require_shotcaller)):
+    import json as _json
+    form = await request.form()
+    name = (form.get("name") or "").strip()
+    try:
+        slots = _slot_names(_json.loads(form.get("slots_json") or "[]"))
+    except Exception:
+        slots = []
+    if not name or not slots:
+        raise HTTPException(status_code=400, detail="Preset name and at least one slot are required.")
+    supabase_admin.table("comp_presets").insert({"name": name, "slots": slots}).execute()
+    return RedirectResponse(url="/caller", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.post("/caller/events/{event_id}/complete")
+async def caller_complete(request: Request, event_id: str,
+                          caller: Dict[str, Any] = Depends(require_shotcaller)):
+    raw = get_event_by_id(event_id)
+    if not raw:
+        raise HTTPException(status_code=404, detail="Event not found")
+    if not raw.get("is_completed"):
+        assigned = list(dict.fromkeys(
+            s.get("discord_id") for s in (raw.get("roster") or []) if s.get("discord_id")))
+        for pid in assigned:
+            player = get_user_from_db(pid)
+            if player:
+                supabase_admin.table("players").update(
+                    {"ctas_attended": (player.get("ctas_attended") or 0) + 1}) \
+                    .eq("discord_id", pid).execute()
+        supabase_admin.table("events").update({"is_completed": True}) \
+            .eq("id", event_id).execute()
+    return RedirectResponse(url="/caller", status_code=status.HTTP_303_SEE_OTHER)
+
+
+# ---------------------------------------------------------------------------
+# Auth routes: /auth/discord, /auth/callback, /auth/logout
+# ---------------------------------------------------------------------------
+@app.get("/auth/discord")
+async def auth_discord(request: Request, next: Optional[str] = None):
+    """Start the Discord OAuth flow, preserving the `next` parameter."""
+    state = next or "landing"
+    redirect_uri = DISCORD_REDIRECT_URI
+    params = {
+        "client_id": DISCORD_CLIENT_ID,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "identify",
+        "state": state,
+        "prompt": "consent",
+    }
+    # Build the authorization URL.
+    from urllib.parse import urlencode
+    query = urlencode(params)
+    return RedirectResponse(url=f"{DISCORD_AUTH_URL}?{query}")
+
+
+@app.get("/auth/callback")
+async def auth_callback(
+    request: Request,
+    code: str = None,
+    state: str = None,
+):
+    """Handle the Discord OAuth callback; create a session and redirect."""
+    if not code:
+        return RedirectResponse(url="/auth/discord")
+
+    try:
+        user_info = await discord_exchange_code(code)
+    except Exception as exc:
+        return RedirectResponse(url=f"/?next=auth_error&error={exc}")
+
+    discord_id = user_info.get("id")
+    username = user_info.get("username") or user_info.get("display_name") or discord_id
+    avatar_url = user_info.get("avatar")
+    if avatar_url:
+        avatar_url = f"https://cdn.discordapp.com/avatars/{discord_id}/{avatar_url}"
+
+    # Load or create the player record in Supabase.
+    player = get_user_from_db(discord_id)
+    if not player:
+        # Insert new player.
+        try:
+            supabase_admin.table("players").insert({
+                "discord_id": discord_id,
+                "username": username,
+                "avatar_url": avatar_url,
+                "is_shotcaller": False,
+                "ctas_attended": 0,
+            }).execute()
+            player = {"discord_id": discord_id, "username": username, "avatar_url": avatar_url, "is_shotcaller": False, "ctas_attended": 0}
+        except Exception as exc:
+            return RedirectResponse(url=f"/?next=auth_error&error={exc}")
+
+    # Create session cookie on the redirect itself (previously the cookie was
+    # set on a discarded JSONResponse, so logins never persisted).
+    token = create_session_token(player)
+    target = state if (state and state != "landing") else "/profile"
+    resp = RedirectResponse(url=target)
+    resp.headers.append(
+        "Set-Cookie",
+        f"{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax",
+    )
+    return resp
+
+
+@app.get("/auth/logout")
+async def auth_logout():
+    """Clear the session cookie."""
+    return Response(
+        status_code=status.HTTP_303_SEE_OTHER,
+        headers={"Set-Cookie": f"{SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Vercel serverless entrypoint
+# ---------------------------------------------------------------------------
+handler = app
