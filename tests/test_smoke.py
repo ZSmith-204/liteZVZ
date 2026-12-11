@@ -1011,3 +1011,209 @@ def test_event_page_comp_editor_caller_only():
     html = _mod.templates.get_template("event.html").render(
         user=member, flash=None, event=event, weapons=WEAPON_CATALOG)
     assert "Edit Team Comp" not in html and "/comp" not in html  # caller-only UI
+
+
+# --- Preset edit/delete: POST /caller/presets/{id}[/edit|/delete] (caller only) ---
+
+def _preset_store():
+    return [
+        {"id": "p1", "name": "Brawl", "slots": ["Heavy Mace", "Hallowfall"]},
+        {"id": "p2", "name": "Gank", "slots": ["Longbow"]},
+    ]
+
+
+def _setup_presets(monkeypatch, store, user):
+    """Wire a mutable fake Supabase (comp_presets only) + auth overrides."""
+    class FakeResp:
+        def __init__(self, data):
+            self.data = data
+
+    class FakeTable:
+        def __init__(self, name):
+            self.name = name
+            self._filters, self._op, self._payload = [], None, None
+
+        def select(self, *a, **k):
+            return self
+
+        def order(self, *a, **k):
+            return self
+
+        def insert(self, payload):
+            self._op, self._payload = "insert", payload
+            return self
+
+        def update(self, payload):
+            self._op, self._payload = "update", payload
+            return self
+
+        def delete(self):
+            self._op = "delete"
+            return self
+
+        def eq(self, key, value):
+            self._filters.append((key, value))
+            return self
+
+        def limit(self, *a, **k):
+            return self
+
+        def _matched(self):
+            return [r for r in store
+                    if all(r.get(k) == v for k, v in self._filters)]
+
+        def execute(self):
+            if self.name != "comp_presets":
+                return FakeResp([])
+            if self._op == "insert":
+                row = dict(self._payload, id="p-new")
+                store.append(row)
+                return FakeResp([row])
+            if self._op == "update":
+                matched = self._matched()
+                for row in matched:
+                    row.update(self._payload)
+                return FakeResp([dict(r) for r in matched])
+            if self._op == "delete":
+                for row in self._matched():
+                    store.remove(row)
+                return FakeResp([])
+            return FakeResp([dict(r) for r in self._matched()])
+
+    class FakeSB:
+        def table(self, name):
+            return FakeTable(name)
+
+    fake = FakeSB()
+    monkeypatch.setattr(_mod, "supabase", fake)
+    monkeypatch.setattr(_mod, "supabase_admin", fake)
+    _mod.app.dependency_overrides[_mod.get_current_user] = lambda: user
+    _mod.app.dependency_overrides[_mod.require_shotcaller] = lambda: user
+    return store
+
+
+def test_preset_update_renames_and_replaces_slots(monkeypatch):
+    store = _setup_presets(monkeypatch, _preset_store(), dict(_CALLER))
+    try:
+        # Edit-form shape: repeated slot_weapon fields, duplicates kept,
+        # alias/case canonicalised.
+        r = client.post("/caller/presets/p1",
+                        data={"name": "Brawl 2.0",
+                              "slot_weapon": ["Heavy Mace", "Longbow", "locus"]},
+                        follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/caller"
+        assert store[0] == {"id": "p1", "name": "Brawl 2.0",
+                            "slots": ["Heavy Mace", "Longbow", "Malevolent Locus"]}
+        assert store[1] == {"id": "p2", "name": "Gank", "slots": ["Longbow"]}  # untouched
+
+        # /edit alias route works too.
+        r = client.post("/caller/presets/p2/edit",
+                        data={"name": "Gankers", "slot_weapon": ["Bow"]},
+                        follow_redirects=False)
+        assert r.status_code == 303
+        assert store[1] == {"id": "p2", "name": "Gankers", "slots": ["Bow"]}
+    finally:
+        _pop_auth_overrides()
+
+
+def test_preset_update_accepts_slots_json_and_validates(monkeypatch):
+    import json as _json
+    store = _setup_presets(monkeypatch, _preset_store(), dict(_CALLER))
+    try:
+        # Builder save-form shape: slots_json instead of slot_weapon fields.
+        r = client.post("/caller/presets/p1",
+                        data={"name": "Brawl", "slots_json": _json.dumps(["Hallowfall", "Hallowfall"])},
+                        follow_redirects=False)
+        assert r.status_code == 303
+        assert store[0]["slots"] == ["Hallowfall", "Hallowfall"]  # duplicates kept
+
+        before = [dict(p, slots=list(p["slots"])) for p in store]
+        r = client.post("/caller/presets/p1", follow_redirects=False,
+                        data={"name": "X", "slot_weapon": ["Not A Weapon"]})
+        assert r.status_code == 400 and "Unknown weapon" in r.text
+        r = client.post("/caller/presets/p1", follow_redirects=False,
+                        data={"name": "X", "slot_weapon": ["Heavy"]})  # partial text
+        assert r.status_code == 400
+        r = client.post("/caller/presets/p1", follow_redirects=False,
+                        data={"name": "", "slot_weapon": ["Heavy Mace"]})
+        assert r.status_code == 400 and "at least one slot" in r.text
+        r = client.post("/caller/presets/p1", follow_redirects=False,
+                        data={"name": "X", "slot_weapon": []})
+        assert r.status_code == 400
+        assert store == before  # validation failures never write
+
+        # Save endpoint shares the parser: canonicalises slots_json too.
+        r = client.post("/caller/presets", follow_redirects=False,
+                        data={"name": "New", "slots_json": _json.dumps(["locus"])})
+        assert r.status_code == 303
+        assert store[-1] == {"id": "p-new", "name": "New", "slots": ["Malevolent Locus"]}
+    finally:
+        _pop_auth_overrides()
+
+
+def test_preset_delete_removes_only_that_preset(monkeypatch):
+    store = _setup_presets(monkeypatch, _preset_store(), dict(_CALLER))
+    try:
+        r = client.post("/caller/presets/p1/delete", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/caller"
+        assert store == [{"id": "p2", "name": "Gank", "slots": ["Longbow"]}]
+
+        # Deleting/updating a missing preset is a 404, not a silent no-op.
+        r = client.post("/caller/presets/p1/delete", follow_redirects=False)
+        assert r.status_code == 404
+        r = client.post("/caller/presets/nope", follow_redirects=False,
+                        data={"name": "X", "slot_weapon": ["Heavy Mace"]})
+        assert r.status_code == 404
+        assert store == [{"id": "p2", "name": "Gank", "slots": ["Longbow"]}]
+    finally:
+        _pop_auth_overrides()
+
+
+def test_preset_edit_delete_caller_only(monkeypatch):
+    store = _setup_presets(
+        monkeypatch, _preset_store(),
+        {"discord_id": "m1", "username": "M", "is_shotcaller": False})
+    try:
+        # Only get_current_user stays overridden: require_shotcaller runs for real.
+        _mod.app.dependency_overrides.pop(_mod.require_shotcaller, None)
+        r = client.post("/caller/presets/p1", follow_redirects=False,
+                        data={"name": "Hax", "slot_weapon": ["Heavy Mace"]})
+        assert r.status_code == 403  # logged-in non-caller
+        r = client.post("/caller/presets/p1/delete", follow_redirects=False)
+        assert r.status_code == 403
+        r = client.post("/caller/presets", follow_redirects=False,
+                        data={"name": "Hax", "slot_weapon": ["Heavy Mace"]})
+        assert r.status_code == 403
+        assert store == _preset_store()  # unchanged
+    finally:
+        _pop_auth_overrides()
+
+    # Logged out entirely: redirected to login, nothing written.
+    store = _setup_presets(monkeypatch, _preset_store(), dict(_CALLER))
+    _pop_auth_overrides()
+    r = client.post("/caller/presets/p1/delete", follow_redirects=False)
+    assert r.status_code == 307 and r.headers["location"] == "/"
+    assert store == _preset_store()
+
+
+def test_caller_page_lists_presets_with_edit_and_delete():
+    from weapons import WEAPON_CATALOG
+    presets = [{"id": "p1", "name": "Brawl",
+                "slots": ["Heavy Mace", {"weapon": "Hallowfall"}]}]
+    html = _mod.templates.get_template("caller.html").render(
+        user={"discord_id": "c1", "username": "C", "is_shotcaller": True},
+        flash=None, weapons=WEAPON_CATALOG, presets=presets, recent_events=[])
+    assert "Comp Presets" in html and "Brawl" in html
+    assert 'action="/caller/presets/p1"' in html  # edit form (per-preset)
+    assert 'action="/caller/presets/p1/delete"' in html  # delete form
+    assert 'value="Brawl"' in html  # name prefilled in the edit form
+    assert 'value="Heavy Mace"' in html and 'value="Hallowfall"' in html  # slot rows (str + dict shapes)
+    assert 'name="slot_weapon"' in html and "weapon-search" in html
+    assert "Save Changes" in html and ">Delete</button>" in html
+    assert 'class="load-preset secondary" data-preset-id="p1"' in html
+    assert "add-preset-slot" in html  # dynamic row-adding wired in JS
+
+    html = _mod.templates.get_template("caller.html").render(
+        user={"discord_id": "c1", "username": "C", "is_shotcaller": True},
+        flash=None, weapons=WEAPON_CATALOG, presets=[], recent_events=[])
+    assert "No saved presets yet" in html

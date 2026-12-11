@@ -35,6 +35,26 @@
   .preset-row{display:grid;grid-template-columns:1fr auto;gap:.5rem;align-items:end}
   .preset-row input{margin-bottom:0}
   .preset-row button{padding:.5rem .8rem}
+  .preset-list{list-style:none;margin:.5rem 0 0;padding:0;display:grid;gap:.5rem;max-height:17rem;overflow-y:auto}
+  .preset-item{border:1px solid var(--pico-muted-border-color);border-radius:.4rem;padding:.5rem .6rem;background:var(--pico-card-background-color,var(--pico-background-color))}
+  .preset-item-head{display:flex;align-items:flex-start;gap:.5rem}
+  .preset-item-head .preset-name{font-weight:700}
+  .preset-item-head small{display:block;font-size:.85rem;line-height:1.3}
+  .preset-item-head .load-preset{margin-left:auto;padding:.25rem .6rem;font-size:.85rem;width:auto;flex:0 0 auto}
+  .preset-edit{margin-top:.35rem}
+  .preset-edit>summary{cursor:pointer;font-size:.9rem}
+  .preset-edit-form{margin-top:.45rem}
+  .preset-edit-form label{font-size:.9rem}
+  .preset-edit-form input{margin-bottom:.2rem}
+  .preset-edit-slots{display:grid;gap:.4rem;margin:.4rem 0}
+  .preset-edit-slots .slot-row{position:relative;border:1px solid var(--pico-muted-border-color);border-radius:.4rem;padding:.4rem .5rem;margin:0;background:var(--pico-card-background-color,var(--pico-background-color))}
+  .preset-edit-slots .slot-row:focus-within{z-index:20}
+  .preset-edit-slots .weapon-icon{width:32px;height:32px;flex:0 0 auto}
+  .preset-edit-slots input{margin:0;font-size:.95rem}
+  .preset-edit-actions{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+  .preset-edit-actions button{width:auto;margin:0;padding:.35rem .7rem;font-size:.9rem}
+  .preset-delete-form{margin:.45rem 0 0}
+  .preset-delete{width:auto;padding:.3rem .6rem;font-size:.85rem;margin:0}
   .recent-list{margin:0;padding-left:1.1rem}
   .recent-list li{margin-bottom:.45rem;font-size:.92rem;line-height:1.35}
   .recent-complete{padding:.2rem .55rem;font-size:.8rem;margin:.15rem 0 0 .25rem}
@@ -119,9 +139,9 @@
     </section>
 
     <div class="caller-side">
-      <!-- Save Preset -->
+      <!-- Save / Edit / Delete Presets -->
       <section class="caller-panel">
-        <h3>Save Preset</h3>
+        <h3>Comp Presets</h3>
         <form method="post" action="/caller/presets" id="save-preset-form">
           <label for="preset_name">Save current builder as preset</label>
           <div class="preset-row">
@@ -131,6 +151,50 @@
           </div>
         </form>
         <small>Saves the weapons currently in the builder on the left.</small>
+
+        <ul class="preset-list">
+          {% for p in presets %}
+            <li class="preset-item">
+              <div class="preset-item-head">
+                <span>
+                  <span class="preset-name">{{ p.name }}</span>
+                  <small>{{ p.slots | length }} slot(s){% if p.slots %}: {% for s in p.slots[:6] %}{{ s.weapon if s is mapping else s }}{% if not loop.last %}, {% endif %}{% endfor %}{% if p.slots | length > 6 %}…{% endif %}{% endif %}</small>
+                </span>
+                <button type="button" class="load-preset secondary" data-preset-id="{{ p.id }}" title="Load into the comp builder">Load</button>
+              </div>
+              <details class="preset-edit">
+                <summary>Edit</summary>
+                <form method="post" action="/caller/presets/{{ p.id }}" class="preset-edit-form">
+                  <label>Name
+                    <input type="text" name="name" value="{{ p.name }}" required>
+                  </label>
+                  <div class="preset-edit-slots">
+                    {% for s in p.slots %}
+                      {% set weapon = s.weapon if s is mapping else s %}
+                      <div class="slot-row weapon-picker" style="display:flex;gap:0.5rem;align-items:center">
+                        <img class="slot-icon weapon-icon" alt="{{ weapon }}" width="40" height="40" style="vertical-align:middle;display:none" onerror="this.style.display='none'">
+                        <div style="position:relative;flex:1">
+                          <input type="text" name="slot_weapon" class="weapon-search" value="{{ weapon }}" placeholder="Search weapons…" autocomplete="off" required>
+                          <div class="weapon-suggestions" hidden style="position:absolute;left:0;right:0;top:100%;z-index:1000;background:var(--pico-background-color);border:1px solid var(--pico-muted-border-color);border-radius:0.25rem;overflow:hidden;box-shadow:0 0.5rem 1rem rgba(0,0,0,0.25)"></div>
+                        </div>
+                        <button type="button" class="remove-slot secondary">Remove</button>
+                      </div>
+                    {% endfor %}
+                  </div>
+                  <div class="preset-edit-actions">
+                    <button type="button" class="add-preset-slot secondary">Add Slot</button>
+                    <button type="submit">Save Changes</button>
+                  </div>
+                </form>
+              </details>
+              <form method="post" action="/caller/presets/{{ p.id }}/delete" class="preset-delete-form" onsubmit="return confirm('Delete this preset? This cannot be undone. Events already created from it are unaffected.')">
+                <button type="submit" class="secondary preset-delete">Delete</button>
+              </form>
+            </li>
+          {% else %}
+            <li><small>No saved presets yet — build a comp on the left and save it above.</small></li>
+          {% endfor %}
+        </ul>
       </section>
 
       <!-- Recent Events -->
@@ -279,6 +343,32 @@
     });
     if (!slotsEl.children.length) slotsEl.appendChild(slotRow(null));
     renderCompPreview();
+  });
+
+  // Preset list: "Load" fills the builder via the preset select's change
+  // handler; edit forms get their own add/remove row wiring (rows reuse
+  // slotRow(), whose weapon picker/icon sync is shared).
+  document.querySelectorAll('.load-preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const sel = document.getElementById('preset_id');
+      sel.value = btn.dataset.presetId;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      document.querySelector('.caller-create')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
+  document.querySelectorAll('.preset-edit-form').forEach(form => {
+    const container = form.querySelector('.preset-edit-slots');
+    form.querySelector('.add-preset-slot')?.addEventListener('click', () => {
+      const row = slotRow(null);
+      container.appendChild(row);
+      row.querySelector('.weapon-search')?.focus();
+    });
+    container?.addEventListener('click', (e) => {
+      if (e.target.classList.contains('remove-slot') &&
+          container.querySelectorAll('.slot-row').length > 1) {
+        e.target.closest('.slot-row').remove();
+      }
+    });
   });
 
   document.getElementById('save-preset-form').addEventListener('submit', () => {

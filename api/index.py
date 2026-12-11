@@ -1065,19 +1065,78 @@ async def caller_create(request: Request,
     return RedirectResponse(url=f"/event/{event['id']}", status_code=status.HTTP_303_SEE_OTHER)
 
 
+def _parse_preset_form(form) -> tuple:
+    """(name, canonical slots) from a save/edit-preset form, or raise 400.
+
+    Slots come from repeated `slot_weapon` fields (the edit-preset form) or,
+    when absent, the `slots_json` array the builder's save form posts.
+    Names are canonicalised to catalog weapons (aliases resolve); a
+    non-empty unknown/partial value is a 400 rather than a silently dropped
+    slot. Duplicate weapons are kept — a comp may run multiples.
+    """
+    import json as _json
+    name = str(form.get("name") or "").strip()
+    raw = [v for v in form.getlist("slot_weapon") if v and str(v).strip()]
+    if not raw:
+        try:
+            raw = _slot_names(_json.loads(form.get("slots_json") or "[]"))
+        except Exception:
+            raw = []
+    slots = []
+    for value in raw:
+        if not value or not str(value).strip():
+            continue
+        canonical = _canonical_weapon_name(value)
+        if not canonical:
+            raise HTTPException(status_code=400, detail=f"Unknown weapon: {value}")
+        slots.append(canonical)
+    if not name or not slots:
+        raise HTTPException(status_code=400, detail="Preset name and at least one slot are required.")
+    return name, slots
+
+
+def _get_preset_by_id(preset_id: str) -> Optional[Dict[str, Any]]:
+    try:
+        resp = supabase.table("comp_presets").select("*").eq("id", preset_id).limit(1).execute()
+        return resp.data[0] if resp.data else None
+    except Exception:
+        return None
+
+
 @app.post("/caller/presets")
 async def caller_save_preset(request: Request,
                              caller: Dict[str, Any] = Depends(require_shotcaller)):
-    import json as _json
     form = await request.form()
-    name = (form.get("name") or "").strip()
-    try:
-        slots = _slot_names(_json.loads(form.get("slots_json") or "[]"))
-    except Exception:
-        slots = []
-    if not name or not slots:
-        raise HTTPException(status_code=400, detail="Preset name and at least one slot are required.")
+    name, slots = _parse_preset_form(form)
     supabase_admin.table("comp_presets").insert({"name": name, "slots": slots}).execute()
+    return RedirectResponse(url="/caller", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.post("/caller/presets/{preset_id}")
+@app.post("/caller/presets/{preset_id}/edit")
+async def caller_update_preset(request: Request, preset_id: str,
+                               caller: Dict[str, Any] = Depends(require_shotcaller)):
+    """Rename and/or change the slots of a saved comp preset (caller only)."""
+    if not _get_preset_by_id(preset_id):
+        raise HTTPException(status_code=404, detail="Preset not found")
+    form = await request.form()
+    name, slots = _parse_preset_form(form)
+    supabase_admin.table("comp_presets").update({"name": name, "slots": slots}) \
+        .eq("id", preset_id).execute()
+    return RedirectResponse(url="/caller", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.post("/caller/presets/{preset_id}/delete")
+async def caller_delete_preset(request: Request, preset_id: str,
+                               caller: Dict[str, Any] = Depends(require_shotcaller)):
+    """Remove a saved comp preset (caller only).
+
+    Events already created from the preset keep their own roster copies —
+    deleting the template has no effect on them.
+    """
+    if not _get_preset_by_id(preset_id):
+        raise HTTPException(status_code=404, detail="Preset not found")
+    supabase_admin.table("comp_presets").delete().eq("id", preset_id).execute()
     return RedirectResponse(url="/caller", status_code=status.HTTP_303_SEE_OTHER)
 
 

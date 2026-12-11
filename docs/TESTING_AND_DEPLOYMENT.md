@@ -76,6 +76,7 @@ curl -i http://localhost:3000/caller          # 307 -> /
 - [ ] `/caller` loads; as a non-caller it returns **403**.
 - [ ] Create event: title + mass-up (UTC) + builder slots (add/remove rows, or load a preset) → creates event, posts the signup webhook (with `/event/<uuid>` link) to Discord, redirects to the event.
 - [ ] Save the current builder as a preset (e.g. “20-Man Brawl”); recreate an event by loading it.
+- [ ] **Comp Presets** panel (caller only): **Load** fills the builder; **Edit** renames the preset and/or adds/removes/changes weapon slots → Save Changes persists (events already created from it are unaffected); **Delete** (with confirmation) removes the preset from the list and the builder's preset dropdown.
 - [ ] Event page caller controls visible only to callers: **Auto-Fill Roster** fills slots respecting choice rank; locked slot + player survive a second autofill; manual override (weapon/assignee) persists; **Ping Assigned Roster** posts `<@discord_id>` mentions.
 - [ ] **Edit Team Comp** (caller only, on the event page): change a slot's weapon (assignee/lock kept), add a slot (starts OPEN), remove a filled slot (player returns to bench, stays signed up) → Save Comp reloads with the new comp; a non-caller POST returns 403 and a completed event's comp cannot be changed.
 - [ ] Bench/Unassigned lists signed-up-but-unassigned players; OPEN badge on unfilled slots.
