@@ -96,15 +96,20 @@ def get_user_from_db(discord_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def get_player_builds(discord_id: str) -> Optional[Dict[str, Optional[str]]]:
-    """Fetch player_builds for a discord_id, or None if missing."""
+def get_player_builds(discord_id: str) -> list:
+    """Fetch a player's ordered weapon list (index 0 = top priority).
+
+    Returns [] when the player has no builds row (or the fetch fails), so
+    callers can simply test truthiness. Normalisation (canonical names,
+    legacy choice_1..3 fallback, dedupe) lives in _row_weapons.
+    """
     try:
         resp = supabase.table("player_builds").select("*").eq("discord_id", discord_id).limit(1).execute()
         if resp.data:
-            return resp.data[0]
+            return _row_weapons(resp.data[0])
     except Exception:
         pass
-    return None
+    return []
 
 
 def _rows(resp) -> list:
@@ -117,6 +122,39 @@ def get_event_by_id(event_id: str) -> Optional[Dict[str, Any]]:
         return resp.data[0] if resp.data else None
     except Exception:
         return None
+
+
+def _safe_next_url(raw: Any, default: Optional[str] = "/profile") -> Optional[str]:
+    """Normalise a user-supplied `?next=` to a local path, or `default`.
+
+    Uses the login page's convention (`next=/event/{uuid}`): bare event
+    UUIDs from legacy `/profile?next={uuid}` links map to `/event/{uuid}`,
+    and absolute URLs (require_user sends str(request.url)) keep only
+    their path+query, so an external host can never open-redirect.
+    """
+    if raw is None or not str(raw).strip():
+        return default
+    value = str(raw).strip()
+    if any(ord(c) < 32 for c in value):
+        return default
+    import re
+    from urllib.parse import urlparse
+
+    if re.fullmatch(
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+        value,
+    ):
+        return f"/event/{value}"
+    if value.startswith("//"):
+        return default
+    parsed = urlparse(value)
+    if parsed.scheme or parsed.netloc:
+        if parsed.path.startswith("/") and not parsed.path.startswith("//"):
+            return parsed.path + (f"?{parsed.query}" if parsed.query else "")
+        return default
+    if value.startswith("/") and (len(value) == 1 or value[1] not in ("/", "\\")):
+        return value
+    return default
 
 
 def _canonical_weapon_name(name: Any) -> Optional[str]:
@@ -136,13 +174,46 @@ def _canonical_weapon_name(name: Any) -> Optional[str]:
     return entry["name"] if entry else None
 
 
-def _build_choice_rank(builds: Optional[Dict[str, Any]], weapon: str) -> Optional[int]:
-    """Rank (1/2/3) of `weapon` in a builds dict, or None (case-insensitive)."""
-    if not builds or not weapon:
+def _row_weapons(row: Any) -> list:
+    """Normalise any builds shape to an ordered list of weapon names.
+
+    Accepts the current player_builds row ({"weapons": [...]}, index =
+    priority), a legacy row ({"choice_1"/"choice_2"/"choice_3"} from before
+    the text[] migration — compacted in order, so gaps close up), a raw
+    list, or None. Names are canonicalised when in the catalog (resolving
+    legacy aliases), unknown names are kept as-is, and duplicates are
+    dropped keep-first (case-insensitive) — read-side only; writes reject
+    duplicates outright (see profile_save).
+    """
+    if row is None:
+        return []
+    if isinstance(row, (list, tuple)):
+        values = list(row)
+    elif isinstance(row, dict):
+        values = list(row.get("weapons") or [])
+        if not values:
+            values = [row.get(k) for k in ("choice_1", "choice_2", "choice_3")]
+    else:
+        return []
+    weapons, seen = [], set()
+    for value in values:
+        if not value or not str(value).strip():
+            continue
+        name = _canonical_weapon_name(value) or str(value).strip()
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        weapons.append(name)
+    return weapons
+
+
+def _build_choice_rank(builds: Any, weapon: str) -> Optional[int]:
+    """1-based priority rank of `weapon` in a builds list/row, or None."""
+    if not weapon:
         return None
-    for i, key in enumerate(("choice_1", "choice_2", "choice_3"), 1):
-        choice = builds.get(key)
-        if choice and choice.lower() == weapon.lower():
+    for i, choice in enumerate(_row_weapons(builds), 1):
+        if choice.lower() == weapon.lower():
             return i
     return None
 
@@ -221,7 +292,7 @@ def enrich_event(event: Dict[str, Any], viewer_builds: Optional[Dict[str, Any]] 
         try:
             players = {p["discord_id"]: p for p in _rows(
                 supabase.table("players").select("*").in_("discord_id", signed_ids).execute())}
-            builds = {b["discord_id"]: b for b in _rows(
+            builds = {b["discord_id"]: _row_weapons(b) for b in _rows(
                 supabase.table("player_builds").select("*").in_("discord_id", signed_ids).execute())}
         except Exception:
             pass
@@ -235,18 +306,13 @@ def enrich_event(event: Dict[str, Any], viewer_builds: Optional[Dict[str, Any]] 
         slot["icon_url"] = render_icon_url(slot["item_id"])
         pid = slot.get("discord_id")
         slot["assigned_username"] = players.get(pid, {}).get("username") if pid else None
-        rank = None
-        if pid and pid in builds:
-            for i, key in enumerate(("choice_1", "choice_2", "choice_3"), 1):
-                if builds[pid].get(key) == weapon:
-                    rank = i
-                    break
+        rank = _build_choice_rank(builds.get(pid), weapon) if pid and pid in builds else None
         slot.setdefault("choice_rank", rank)
         slot["is_filled"] = bool(pid)
         slot["is_open"] = not pid
         slot["viewer_is_assigned"] = bool(viewer_discord_id and pid == viewer_discord_id)
         slot["viewer_choice_rank"] = _build_choice_rank(viewer_builds, weapon)
-        # Flex = assigned a weapon that is not in the assignee's top 3.
+        # Flex = assigned a weapon that is not in the assignee's weapon list.
         slot["is_flex"] = bool(pid and slot.get("choice_rank") is None
                                and (slot.get("flex") or pid in builds))
         if pid:
@@ -361,7 +427,7 @@ async def discord_exchange_code(code: str) -> Dict[str, Any]:
 @app.get("/", response_class=HTMLResponse)
 async def root(request: Request):
     user = await get_current_user(request)
-    next_url = request.query_params.get("next")
+    next_url = _safe_next_url(request.query_params.get("next"), default=None)
 
     if not user:
         # Unauthenticated: render landing (sign-in with Discord).
@@ -377,7 +443,7 @@ async def root(request: Request):
 
     # 2. no saved weapons -> /profile
     builds = get_player_builds(user.get("discord_id"))
-    if not builds or not any(builds.get(k) for k in ("choice_1", "choice_2", "choice_3")):
+    if not builds:
         return RedirectResponse(url="/profile")
 
     # 3. is_shotcaller -> /caller
@@ -394,8 +460,13 @@ async def root(request: Request):
 @app.get("/profile", response_class=HTMLResponse)
 async def profile(request: Request, user: Optional[Dict[str, Any]] = Depends(get_current_user)):
     """Show member's weapon preference builds."""
+    # Same ?next= as the login page (e.g. next=/event/{uuid} from an event a
+    # first-time user hasn't set builds for yet): carried through the save
+    # form below so saving returns the user to that event, not /profile.
+    next_url = _safe_next_url(request.query_params.get("next"), default=None)
     if not user:
-        return RedirectResponse(url="/?next=/profile", status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+        login_next = f"/profile?next={next_url}" if next_url and next_url != "/profile" else "/profile"
+        return RedirectResponse(url=f"/?next={login_next}", status_code=status.HTTP_307_TEMPORARY_REDIRECT)
     builds = get_player_builds(user["discord_id"])
     # Import weapons catalog here to avoid circular imports
     from weapons import WEAPON_CATALOG
@@ -408,45 +479,71 @@ async def profile(request: Request, user: Optional[Dict[str, Any]] = Depends(get
             "builds": builds,
             "weapons": WEAPON_CATALOG,
             "flash": flash,
+            "next_url": next_url,
         },
     )
 
 
 @app.post("/profile/save", response_class=HTMLResponse)
 async def profile_save(request: Request, user: Optional[Dict[str, Any]] = Depends(get_current_user)):
-    """Save member's 1st/2nd/3rd weapon choices."""
+    """Save member's ordered weapon list (form order = priority)."""
+    next_url = _safe_next_url(request.query_params.get("next"), default=None)
     if not user:
-        return RedirectResponse(url="/?next=/profile", status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+        login_next = f"/profile?next={next_url}" if next_url and next_url != "/profile" else "/profile"
+        return RedirectResponse(url=f"/?next={login_next}", status_code=status.HTTP_307_TEMPORARY_REDIRECT)
     form = await request.form()
-    # Search inputs: canonicalise to catalog names; reject partial/unknown text.
-    raw_choices = [form.get("choice_1"), form.get("choice_2"), form.get("choice_3")]
+    # ?next= rides on the form's action URL (as on the login page); also
+    # accept the hidden form field so a plain submit keeps it too.
+    next_url = _safe_next_url(next_url or form.get("next"), default="/profile")
+    # One repeated `weapon` search input per row, in priority order (the
+    # legacy choice_1..3 field names are still accepted as a fallback).
+    # Canonicalise to catalog names; reject partial/unknown text.
+    raw_choices = [c for c in form.getlist("weapon") if c and str(c).strip()]
+    if not raw_choices:
+        raw_choices = [form.get(k) for k in ("choice_1", "choice_2", "choice_3")
+                       if form.get(k) and str(form.get(k)).strip()]
     choices = [_canonical_weapon_name(c) for c in raw_choices]
-    if any(raw and canon is None for raw, canon in zip(raw_choices, choices)):
+    # Duplicates are a client error, not a silent fix-up: the profile UI
+    # blocks them live, so this only fires on manual/crafted requests.
+    # Canonical names make case/alias variants collide here too.
+    seen = set()
+    for canon in choices:
+        if canon and canon.lower() in seen:
+            raise HTTPException(status_code=400, detail=f"Duplicate weapon: {canon}")
+        if canon:
+            seen.add(canon.lower())
+    saved = False
+    if any(canon is None for canon in choices):
         flash = "Save failed: choose weapons from the search suggestions."
+    elif not choices:
+        flash = "Save failed: pick at least one weapon."
     else:
-        choice_1, choice_2, choice_3 = choices
-        # Save to Supabase
+        # Save to Supabase: one ordered array, index = priority.
         discord_id = user["discord_id"]
         try:
             # Service-role client: writes bypass RLS (anon key is read-only here).
             supabase_admin.table("player_builds").upsert({
                 "discord_id": discord_id,
-                "choice_1": choice_1,
-                "choice_2": choice_2,
-                "choice_3": choice_3,
+                "weapons": choices,
             }).execute()
             flash = "Builds saved!"
+            saved = True
         except Exception as exc:
             flash = f"Save failed: {exc}"
 
-    # Redirect back with flash message (HTMX expects fragment if HX-Request)
-    next_url = request.query_params.get("next", "/profile")
     if request.headers.get("HX-Request"):
-        # Return toast fragment for HTMX
-        return HTMLResponse(f'<p class="toast">{flash}</p>')
-    
-    resp = RedirectResponse(url=next_url)
-    return resp
+        # Toast fragment normally; when the user arrived from an event
+        # (?next=/event/{uuid}) HX-Redirect sends them straight back there
+        # now their builds exist, instead of stranding them on /profile.
+        headers = {"HX-Redirect": next_url} if saved and next_url != "/profile" else None
+        return HTMLResponse(f'<p class="toast">{flash}</p>', headers=headers)
+
+    # 303, not 307: a POST->GET redirect must not replay the POST onto the
+    # target (POST /event/{uuid} is not a route). On failure stay on
+    # /profile (still carrying ?next=) so the user can retry.
+    target = next_url if saved else (
+        f"/profile?next={next_url}" if next_url != "/profile" else "/profile")
+    return RedirectResponse(url=target, status_code=status.HTTP_303_SEE_OTHER)
 
 
 # ---------------------------------------------------------------------------
@@ -460,9 +557,9 @@ async def event_page(request: Request, event_id: str,
     raw = get_event_by_id(event_id)
     if not raw:
         raise HTTPException(status_code=404, detail="Event not found")
-    builds = get_player_builds(user["discord_id"]) or {}
+    builds = get_player_builds(user["discord_id"])
     view_user = dict(user)
-    view_user["has_builds"] = any(builds.get(k) for k in ("choice_1", "choice_2", "choice_3"))
+    view_user["has_builds"] = bool(builds)
     from weapons import WEAPON_CATALOG
     return templates.TemplateResponse(request, "event.html", {
         "user": view_user, "flash": None,
@@ -504,10 +601,10 @@ async def event_signup(request: Request, event_id: str,
                        user: Optional[Dict[str, Any]] = Depends(get_current_user)):
     if not user:
         raise HTTPException(status_code=401, detail="Unauthorized")
-    builds = get_player_builds(user["discord_id"]) or {}
-    if not any(builds.get(k) for k in ("choice_1", "choice_2", "choice_3")):
+    builds = get_player_builds(user["discord_id"])
+    if not builds:
         return HTMLResponse(
-            f'<p><a href="/profile?next={event_id}" class="button">Sign Up</a> — set your weapons first.</p>')
+            f'<p><a href="/profile?next=/event/{event_id}" class="button">Sign Up</a> — set your weapons first.</p>')
     form = await request.form()
     action = form.get("action", "sign")
     if action == "leave":
@@ -555,7 +652,7 @@ async def event_autofill(request: Request, event_id: str,
     builds, ctas = {}, {}
     if signed_ids:
         for b in _rows(supabase.table("player_builds").select("*").in_("discord_id", signed_ids).execute()):
-            builds[b["discord_id"]] = b
+            builds[b["discord_id"]] = _row_weapons(b)
         for p in _rows(supabase.table("players").select("*").in_("discord_id", signed_ids).execute()):
             ctas[p["discord_id"]] = p.get("ctas_attended") or 0
     roster = [{k: s.get(k) for k in ("slot_idx", "weapon", "discord_id", "locked", "flex")}
@@ -615,19 +712,88 @@ async def event_ping(request: Request, event_id: str,
     return HTMLResponse(f"<p>{msg}</p>")
 
 
+@app.post("/event/{event_id}/note")
+async def event_note(request: Request, event_id: str,
+                     caller: Dict[str, Any] = Depends(require_shotcaller)):
+    """Set/clear the event note (`description`), shown to everyone on the event page."""
+    if not get_event_by_id(event_id):
+        raise HTTPException(status_code=404, detail="Event not found")
+    form = await request.form()
+    note = str(form.get("description") or "").strip()[:2000] or None
+    try:
+        supabase_admin.table("events").update({"description": note}) \
+            .eq("id", event_id).execute()
+    except Exception:
+        pass  # Un-migrated DB (no description column yet); page still reloads.
+    return RedirectResponse(url=f"/event/{event_id}", status_code=status.HTTP_303_SEE_OTHER)
+
+
+def _parse_dt(value) -> Optional[Any]:
+    """Parse an ISO timestamp to an aware datetime (UTC), or None."""
+    if not value:
+        return None
+    from datetime import datetime, timezone
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+# Remind when mass-up is at most this many minutes away (and still future).
+# With the */15 cron it fires on the first run inside the window (~1h before);
+# events created late (<1h before mass) are caught up on the next run.
+REMINDER_WITHIN_MINUTES = 65
+
+
+def _due_reminders(events, now) -> list:
+    """Pure filter: (event, mass_dt) pairs that should be reminded at `now`.
+
+    Skips completed events, events already reminded (`reminder_sent_at`),
+    past events, and events still more than REMINDER_WITHIN_MINUTES away.
+    The sent-at flag makes this idempotent even if the cron fires twice or
+    with jitter — no reliance on a narrow time window tiling exactly.
+    """
+    from datetime import timedelta
+    due = []
+    for event in events or []:
+        if not event or event.get("is_completed") or event.get("reminder_sent_at"):
+            continue
+        mass_dt = _parse_dt(event.get("mass_time"))
+        if mass_dt is None or not (now < mass_dt <= now + timedelta(minutes=REMINDER_WITHIN_MINUTES)):
+            continue
+        due.append((event, mass_dt))
+    return due
+
+
+def _reminder_content(event: Dict[str, Any], mass_dt, now) -> str:
+    """Discord message for a 1-hour reminder (mentions + title + note)."""
+    assigned = [s.get("discord_id") for s in (event.get("roster") or []) if s.get("discord_id")]
+    mentions = " ".join(f"<@{pid}>" for pid in dict.fromkeys(assigned))
+    title = event.get("title") or "Event"
+    minutes = max(1, round((mass_dt - now).total_seconds() / 60))
+    lines = [f"⏰ **{title}** starts in ~{minutes} minute(s)! Mass-up: {event.get('mass_time') or mass_dt.isoformat()}"]
+    if event.get("description"):
+        lines.append(f"Note: {event['description']}")
+    if mentions:
+        lines.append(mentions)
+    return "\n".join(lines)
+
+
 @app.get("/api/reminders")
 async def event_reminders(request: Request):
-    """Vercel Cron endpoint: ping assigned players 1 hour before event mass-up.
+    """Cron endpoint: ping assigned players ~1 hour before event mass-up.
 
-    Scheduler-agnostic: works with Vercel Cron (Pro plan, per-minute) or a free
-    external pinger (cron-job.org, GitHub Actions) on Hobby plan.
+    Scheduler-agnostic: works with Vercel Cron (see vercel.json, */15) or a
+    free external pinger (cron-job.org, GitHub Actions) on the Hobby plan.
 
     Auth: if CRON_SECRET is set, requires Authorization: Bearer <CRON_SECRET>.
     Vercel Cron sends this automatically when CRON_SECRET env var is set.
 
-    Logic: fetches events starting in 55-65 minutes, pings assigned roster
-    via webhook with reminder message. Idempotent-ish: window is narrow so
-    duplicate pings only if cron runs twice within 10 min (unlikely).
+    Idempotency: after a successful ping the event's `reminder_sent_at` is
+    stamped (service-role update), so repeat cron runs never re-ping. On an
+    un-migrated DB without that column the stamp fails silently and a repeat
+    run inside the window may re-ping — run the ALTER in supabase_schema.sql.
     """
     # Auth check
     if CRON_SECRET:
@@ -639,34 +805,34 @@ async def event_reminders(request: Request):
     from discord_webhook import post_webhook
 
     now = datetime.now(timezone.utc)
-    window_start = now + timedelta(minutes=55)
-    window_end = now + timedelta(minutes=65)
+    window_end = now + timedelta(minutes=REMINDER_WITHIN_MINUTES)
 
     try:
         events = _rows(supabase.table("events").select("*")
-                       .gte("mass_time", window_start.isoformat())
+                       .gte("mass_time", now.isoformat())
                        .lte("mass_time", window_end.isoformat())
                        .execute())
     except Exception as exc:
-        return {"ok": False, "error": str(exc), "checked": 0, "pinged": 0}
+        return {"ok": False, "error": str(exc), "checked": 0, "due": 0, "pinged": 0}
 
+    due = _due_reminders(events, now)
     pinged_count = 0
-    for event in events:
-        assigned = [s.get("discord_id") for s in (event.get("roster") or []) if s.get("discord_id")]
-        if not assigned:
-            continue
-        mentions = " ".join(f"<@{pid}>" for pid in dict.fromkeys(assigned))
-        title = event.get("title") or "CTA"
-        mass_time = event.get("mass_time") or ""
-        content = f"⏰ **{title}** starts in 1 hour! Mass-up: {mass_time}\n{mentions}"
+    for event, mass_dt in due:
+        if not any(s.get("discord_id") for s in (event.get("roster") or [])):
+            continue  # Nobody assigned yet; leave unstamped so a later run can ping.
         try:
-            await post_webhook({"content": content})
-            pinged_count += 1
+            await post_webhook({"content": _reminder_content(event, mass_dt, now)})
         except Exception:
-            pass  # Continue with other events
+            continue  # Don't stamp: next run retries.
+        pinged_count += 1
+        try:
+            supabase_admin.table("events").update(
+                {"reminder_sent_at": now.isoformat()}).eq("id", event.get("id")).execute()
+        except Exception:
+            pass  # Un-migrated DB (no reminder_sent_at column yet).
 
-    return {"ok": True, "checked": len(events), "pinged": pinged_count,
-            "window": f"{window_start.isoformat()} to {window_end.isoformat()}"}
+    return {"ok": True, "checked": len(events), "due": len(due), "pinged": pinged_count,
+            "window": f"{now.isoformat()} to {window_end.isoformat()}"}
 
 
 # ---------------------------------------------------------------------------
@@ -857,7 +1023,7 @@ async def auth_callback(
     # Create session cookie on the redirect itself (previously the cookie was
     # set on a discarded JSONResponse, so logins never persisted).
     token = create_session_token(player)
-    target = state if (state and state != "landing") else "/profile"
+    target = _safe_next_url(state, default="/profile")
     resp = RedirectResponse(url=target)
     resp.headers.append(
         "Set-Cookie",

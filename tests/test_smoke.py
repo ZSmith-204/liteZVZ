@@ -46,7 +46,7 @@ def test_profile_requires_login():
 
 
 def test_profile_save_requires_login():
-    r = client.post("/profile/save", data={"choice_1": "X"}, follow_redirects=False)
+    r = client.post("/profile/save", data={"weapon": "X"}, follow_redirects=False)
     assert r.status_code == 307
 
 
@@ -62,6 +62,188 @@ def test_event_requires_login_and_preserves_next():
     assert r.headers["location"] == f"/?next=/event/{TEST_EVENT_ID}"
 
 
+def test_safe_next_url_uses_login_page_convention():
+    ev = f"/event/{TEST_EVENT_ID}"
+    assert _mod._safe_next_url(ev) == ev
+    assert _mod._safe_next_url(TEST_EVENT_ID) == ev  # legacy bare-uuid /profile links
+    assert _mod._safe_next_url(f"http://testserver{ev}") == ev  # require_user absolute URLs: host dropped
+    assert _mod._safe_next_url("/profile?next=/event/x") == "/profile?next=/event/x"
+    assert _mod._safe_next_url(None) == "/profile"
+    assert _mod._safe_next_url(None, default=None) is None
+    assert _mod._safe_next_url("auth_error") == "/profile"
+    assert _mod._safe_next_url("//evil.example/phish") == "/profile"
+    assert _mod._safe_next_url("https://evil.example/phish") == "/phish"  # never leaves the app
+
+
+def test_landing_next_points_at_event():
+    r = client.get(f"/?next=/event/{TEST_EVENT_ID}")
+    assert r.status_code == 200
+    assert f"/auth/discord?next=/event/{TEST_EVENT_ID}" in r.text
+
+
+def test_profile_with_next_requires_login_preserving_event():
+    r = client.get(f"/profile?next=/event/{TEST_EVENT_ID}", follow_redirects=False)
+    assert r.status_code == 307
+    assert r.headers["location"] == f"/?next=/profile?next=/event/{TEST_EVENT_ID}"
+
+
+def _override_user(monkeypatch=None, builds=None):
+    user = {"discord_id": "u1", "username": "U", "is_shotcaller": False}
+    _mod.app.dependency_overrides[_mod.get_current_user] = lambda: user
+    if builds is not None:
+        monkeypatch.setattr(_mod, "get_player_builds", lambda discord_id: builds)
+    return user
+
+
+def _fake_admin(captured):
+    class FakeResp:
+        data = []
+
+    class FakeTable:
+        def upsert(self, payload):
+            captured.append(payload)
+            return self
+
+        def execute(self):
+            return FakeResp()
+
+    class FakeSB:
+        def table(self, name):
+            assert name == "player_builds"
+            return FakeTable()
+
+    return FakeSB()
+
+
+def test_profile_page_carries_next_to_save_form(monkeypatch):
+    _override_user(monkeypatch, builds=None)
+    try:
+        r = client.get(f"/profile?next=/event/{TEST_EVENT_ID}")
+        assert r.status_code == 200
+        assert f"/profile/save?next=/event/{TEST_EVENT_ID}" in r.text  # hx-post/action
+        assert 'name="next"' in r.text  # hidden-field fallback
+        plain = client.get("/profile")  # normal visit: nothing carried, stays on save
+        assert "/profile/save?next=" not in plain.text and 'name="next"' not in plain.text
+    finally:
+        _mod.app.dependency_overrides.pop(_mod.get_current_user, None)
+
+
+def test_profile_save_redirects_back_to_event_from_next(monkeypatch):
+    """First-time user: event prompt -> /profile?next=/event/{id} -> save ->
+    back on the event to sign up, without re-clicking the Discord link."""
+    captured = []
+    monkeypatch.setattr(_mod, "supabase_admin", _fake_admin(captured))
+    _override_user(monkeypatch)
+    try:
+        hx = {"HX-Request": "true"}
+        weapons = {"weapon": ["Heavy Mace", "Hallowfall"]}
+        r = client.post(f"/profile/save?next=/event/{TEST_EVENT_ID}",
+                        data=weapons, headers=hx, follow_redirects=False)
+        assert r.status_code == 200 and "Builds saved!" in r.text
+        assert r.headers.get("HX-Redirect") == f"/event/{TEST_EVENT_ID}"
+        assert captured[0]["weapons"] == ["Heavy Mace", "Hallowfall"]  # form order = priority
+
+        # Non-HTMX submit: 303 (POST->GET), not a 307 replaying the POST onto /event/{id}.
+        r = client.post(f"/profile/save?next=/event/{TEST_EVENT_ID}",
+                        data=weapons, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == f"/event/{TEST_EVENT_ID}"
+
+        # No next: plain edit keeps the toast-on-profile behaviour.
+        r = client.post("/profile/save", data=weapons, headers=hx)
+        assert "Builds saved!" in r.text and "HX-Redirect" not in r.headers
+
+        # Failed save (unknown weapon): stay put so the user can retry.
+        r = client.post(f"/profile/save?next=/event/{TEST_EVENT_ID}",
+                        data={"weapon": "Not A Weapon"}, headers=hx)
+        assert "Save failed" in r.text and "HX-Redirect" not in r.headers
+
+        # Blank rows are dropped, remaining order preserved.
+        captured.clear()
+        r = client.post("/profile/save", headers=hx,
+                        data={"weapon": ["Hallowfall", "", "Heavy Mace"]})
+        assert captured[0]["weapons"] == ["Hallowfall", "Heavy Mace"]
+
+        # Legacy bare-uuid next (old event links) still lands on the event.
+        r = client.post(f"/profile/save?next={TEST_EVENT_ID}",
+                        data={"weapon": "Heavy Mace"}, headers=hx)
+        assert r.headers.get("HX-Redirect") == f"/event/{TEST_EVENT_ID}"
+    finally:
+        _mod.app.dependency_overrides.pop(_mod.get_current_user, None)
+
+
+def test_profile_save_duplicate_weapon_is_400(monkeypatch):
+    """Duplicates are rejected outright (the UI blocks them live, so this
+    needs a manual/crafted request); nothing is written."""
+    captured = []
+    monkeypatch.setattr(_mod, "supabase_admin", _fake_admin(captured))
+    _override_user(monkeypatch)
+    try:
+        r = client.post("/profile/save", follow_redirects=False,
+                        data={"weapon": ["Heavy Mace", "heavy mace"]})
+        assert r.status_code == 400 and "Duplicate weapon" in r.text
+        # Alias + canonical name of the same weapon collide too.
+        r = client.post("/profile/save", follow_redirects=False,
+                        data={"weapon": ["Locus", "Malevolent Locus"]})
+        assert r.status_code == 400 and "Duplicate weapon" in r.text
+        assert captured == []
+    finally:
+        _mod.app.dependency_overrides.pop(_mod.get_current_user, None)
+
+
+def test_profile_save_requires_at_least_one_weapon(monkeypatch):
+    captured = []
+    monkeypatch.setattr(_mod, "supabase_admin", _fake_admin(captured))
+    _override_user(monkeypatch)
+    try:
+        r = client.post(f"/profile/save?next=/event/{TEST_EVENT_ID}", headers={"HX-Request": "true"},
+                        data={"weapon": ["", "  "]})
+        assert "pick at least one weapon" in r.text
+        assert "HX-Redirect" not in r.headers and captured == []
+    finally:
+        _mod.app.dependency_overrides.pop(_mod.get_current_user, None)
+
+
+def test_row_weapons_normalises_new_and_legacy_shapes():
+    assert _mod._row_weapons(None) == []
+    assert _mod._row_weapons({"weapons": ["Heavy Mace", "Hallowfall"]}) == ["Heavy Mace", "Hallowfall"]
+    assert _mod._row_weapons({"choice_1": "Heavy Mace", "choice_2": None,
+                              "choice_3": "Hallowfall"}) == ["Heavy Mace", "Hallowfall"]
+    assert _mod._row_weapons({"choice_2": "Hallowfall"}) == ["Hallowfall"]  # gaps compact
+    assert _mod._row_weapons({"choice_1": "Heavy Mace", "choice_2": "heavy mace",
+                              "choice_3": "Hallowfall"}) == ["Heavy Mace", "Hallowfall"]  # legacy dupes deduped
+    assert _mod._row_weapons({"weapons": ["Old Weapon"]}) == ["Old Weapon"]  # unknown names kept at read
+    deep = ["Broadsword", "Claymore", "Halberd", "Pike", "Heavy Mace"]
+    assert _mod._build_choice_rank(deep, "heavy mace") == 5
+    assert _mod._build_choice_rank(deep, "Longbow") is None
+
+
+def test_signup_without_builds_links_to_profile_with_event_next(monkeypatch):
+    _override_user(monkeypatch, builds=[])
+    try:
+        r = client.post(f"/event/{TEST_EVENT_ID}/signup", data={"action": "sign"})
+        assert f"/profile?next=/event/{TEST_EVENT_ID}" in r.text
+        assert f'/profile?next={TEST_EVENT_ID}"' not in r.text  # bare uuid was the bug
+    finally:
+        _mod.app.dependency_overrides.pop(_mod.get_current_user, None)
+
+
+def test_event_page_without_builds_links_to_profile_with_event_next():
+    from weapons import WEAPON_CATALOG
+    roster = [{"slot_idx": 0, "weapon": "Heavy Mace", "item_id": "T4_2H_MACE",
+               "icon_url": _icon("T4_2H_MACE"), "discord_id": None, "locked": False,
+               "assigned_username": None, "choice_rank": None,
+               "viewer_is_assigned": False, "viewer_choice_rank": None}]
+    event = {"id": TEST_EVENT_ID, "title": "Brawl", "mass_time_iso": "", "description": None,
+             "roster": roster, "bench": [], "signed_players": [], "signed_up_discord_ids": []}
+    event.update(_mod._summarize_comp(roster))
+    html = _mod.templates.get_template("event.html").render(
+        user={"discord_id": "u1", "username": "U", "is_shotcaller": False, "has_builds": False},
+        flash=None, weapons=WEAPON_CATALOG, event=event,
+    )
+    assert f'href="/profile?next=/event/{TEST_EVENT_ID}"' in html
+    assert f'href="/profile?next={TEST_EVENT_ID}"' not in html  # bare uuid was the bug
+
+
 def test_autofill_preserves_locked_slots():
     from autofill import AutofillEngine
 
@@ -70,8 +252,8 @@ def test_autofill_preserves_locked_slots():
         {"slot_idx": 1, "weapon": "Iron Sword", "discord_id": None, "locked": False},
     ]
     builds = {
-        "lock1": {"choice_1": "Iron Sword", "choice_2": None, "choice_3": None},
-        "free1": {"choice_1": "Iron Sword", "choice_2": None, "choice_3": None},
+        "lock1": ["Iron Sword"],
+        "free1": ["Iron Sword"],
     }
     result = AutofillEngine({}).run(roster, ["lock1", "free1"], builds)
     by_idx = {a["slot_idx"]: a for a in result.assignments}
@@ -95,7 +277,7 @@ def test_summarize_comp_groups_counts_and_viewer_fit():
         {"slot_idx": 3, "weapon": "Malevolent Locus", "item_id": "T4_2H_ENIGMATICORB_MORGANA",
          "icon_url": _icon("T4_2H_ENIGMATICORB_MORGANA"), "discord_id": None, "locked": False},
     ]
-    builds = {"choice_1": "Heavy Mace", "choice_2": "Hallowfall", "choice_3": None}
+    builds = ["Heavy Mace", "Hallowfall"]
     s = _mod._summarize_comp(roster, viewer_builds=builds, viewer_discord_id="me")
     assert (s["comp_total"], s["comp_filled"], s["comp_open"], s["comp_locked"]) == (4, 2, 2, 1)
     assert [c["weapon"] for c in s["comp_summary"]] == ["Heavy Mace", "Hallowfall", "Malevolent Locus"]
@@ -112,7 +294,7 @@ def test_roster_partial_shows_intended_comp_at_a_glance():
         (1, "Hallowfall", "T4_MAIN_HOLYSTAFF_AVALON", None, None, None, False),
         (2, "Hallowfall", "T4_MAIN_HOLYSTAFF_AVALON", None, None, None, False),
     ]
-    builds = {"choice_1": "Heavy Mace", "choice_2": "Hallowfall", "choice_3": None}
+    builds = ["Heavy Mace", "Hallowfall"]
     roster = []
     for idx, weapon, item_id, pid, username, rank, locked in slot_specs:
         roster.append({
@@ -164,13 +346,16 @@ def test_profile_page_uses_weapon_search_inputs():
     html = _mod.templates.get_template("profile.html").render(
         user={"discord_id": "u1", "username": "U", "is_shotcaller": False},
         flash=None, weapons=WEAPON_CATALOG,
-        builds={"choice_1": "Heavy Mace", "choice_2": None, "choice_3": "Hallowfall"},
+        builds=["Heavy Mace", "Hallowfall"],
     )
-    for field in ("choice_1", "choice_2", "choice_3"):
-        assert f'name="{field}"' in html and "weapon-search" in html
-        assert f'<select name="{field}"' not in html
+    # One repeated `weapon` picker per saved weapon + blank trailing row
+    # (+ the JS clone template's picker).
+    assert html.count('name="weapon"') == 4
+    assert "weapon-search" in html and '<select name="weapon"' not in html
+    assert 'name="choice_1"' not in html and 'name="choice_2"' not in html
+    assert "Priority #1" in html and "Priority #2" in html and "Add a weapon" in html
     assert "MAX_SUGGESTIONS = 3" in html
-    assert _icon("T4_2H_MACE") in html  # saved 1st choice icon pre-filled
+    assert _icon("T4_2H_MACE") in html  # top-priority weapon icon pre-filled
 
 
 def test_event_page_slot_overrides_use_weapon_search():
@@ -239,13 +424,13 @@ def _flex_roster():
 
 def _flex_builds():
     return {
-        "a": {"choice_1": "Heavy Mace", "choice_2": None, "choice_3": None},
-        # Neither of B's top 3 is in this comp at all.
-        "b": {"choice_1": "Malevolent Locus", "choice_2": "Broadsword", "choice_3": "Longbow"},
+        "a": ["Heavy Mace"],
+        # None of B's listed weapons is in this comp at all.
+        "b": ["Malevolent Locus", "Broadsword", "Longbow"],
     }
 
 
-def test_autofill_flex_assigns_player_with_no_top3_match():
+def test_autofill_flex_assigns_player_with_no_list_match():
     from autofill import AutofillEngine
     result = AutofillEngine({}).run(_flex_roster(), ["a", "b"], _flex_builds())
     by_idx = {a["slot_idx"]: a for a in result.assignments}
@@ -263,6 +448,32 @@ def test_autofill_without_flex_leaves_slot_open():
     assert "b" not in {a["discord_id"] for a in result.assignments}  # B stays on the bench
 
 
+def test_pref_weight_preserves_top3_with_flat_tail():
+    from autofill import pref_weight_for_rank
+    assert [pref_weight_for_rank(r) for r in (1, 2, 3, 4, 5, 12)] == [100, 60, 30, 15, 15, 15]
+    assert pref_weight_for_rank(None) == 0
+
+
+def test_autofill_matches_weapon_beyond_top3_at_full_rank():
+    """A weapon listed 5th is still a strict match (not flex), scored with
+    the flat tail weight and recorded at its true rank."""
+    from autofill import AutofillEngine
+    roster = [{"slot_idx": 0, "weapon": "Heavy Mace", "discord_id": None, "locked": False}]
+    builds = {
+        "deep": ["Broadsword", "Claymore", "Halberd", "Pike", "Heavy Mace"],  # rank 5
+        "top": ["Heavy Mace"],                                                 # rank 1
+    }
+    # Top-ranked player wins the slot on preference alone (100 vs tail 15).
+    result = AutofillEngine({}).run(roster, ["deep", "top"], builds)
+    by_idx = {a["slot_idx"]: a for a in result.assignments}
+    assert by_idx[0]["discord_id"] == "top" and by_idx[0]["choice_rank"] == 1
+    # Alone, the deep-listed player still strict-matches at rank 5, not flex.
+    result = AutofillEngine({}).run(roster, ["deep"], builds)
+    by_idx = {a["slot_idx"]: a for a in result.assignments}
+    assert by_idx[0]["discord_id"] == "deep" and by_idx[0]["choice_rank"] == 5
+    assert by_idx[0]["flex"] is False
+
+
 def test_autofill_flex_preserve_assigned_keeps_existing_assignments():
     from autofill import AutofillEngine
     roster = [
@@ -270,8 +481,8 @@ def test_autofill_flex_preserve_assigned_keeps_existing_assignments():
         {"slot_idx": 1, "weapon": "Hallowfall", "discord_id": None, "locked": False},
     ]
     builds = {
-        "a": {"choice_1": None, "choice_2": "Heavy Mace", "choice_3": None},
-        "b": {"choice_1": "Heavy Mace", "choice_2": None, "choice_3": None},
+        "a": ["Hallowfall", "Heavy Mace"],  # Heavy Mace is priority #2
+        "b": ["Heavy Mace"],
     }
     # B would win slot 0 on preference/attendance in a normal run; preserve mode must not reshuffle A off it.
     result = AutofillEngine({"a": 0, "b": 99}).run(roster, ["a", "b"], builds, preserve_assigned=True)
@@ -299,7 +510,7 @@ def test_roster_partial_shows_flex_badge_and_counts():
     assert event["comp_flex"] == 1 and event["comp_summary"][0]["flex"] == 1
     assert event["viewer_flex_weapons"] == ["Heavy Mace"]
     html = _mod.templates.get_template("partials/roster.html").render(event=event)
-    assert "FLEX" in html and "not in your top 3" in html
+    assert "FLEX" in html and "not in your weapon list" in html
     assert "1 flex" in html
 
 
@@ -318,9 +529,40 @@ def test_event_page_shows_note_and_ping_message_field():
     html = _mod.templates.get_template("event.html").render(
         user=caller, flash=None, event=event, weapons=WEAPON_CATALOG)
     assert "Bring resistance sets!" in html  # note displayed
-    assert "Description:" in html
+    assert "Note:" in html
     assert 'name="message"' in html  # optional ping message field
     assert "Optional message" in html
+    assert 'action="/event/' + TEST_EVENT_ID + '/note"' in html  # caller note-edit form
+    assert "Save Note" in html and "Bring resistance sets!" in html  # textarea prefilled
+
+
+def test_reminder_due_filter_and_content():
+    """_due_reminders: only future, uncompleted, not-yet-reminded events within
+    the window are due; _reminder_content mentions roster + includes the note."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 10, 19, 0, tzinfo=timezone.utc)
+
+    def ev(id_, mins, **kw):
+        base = {"id": id_, "title": f"E{id_}",
+                "mass_time": (now + timedelta(minutes=mins)).isoformat(),
+                "roster": [{"discord_id": "p1"}], "description": "Gate at bridge"}
+        return {**base, **kw}
+
+    events = [
+        ev("due60", 60),                                            # due (~1h)
+        ev("due30", 30),                                            # due (late-created catch-up)
+        ev("toofar", 120),                                          # not yet
+        ev("past", -5),                                             # already started
+        ev("done", 60, is_completed=True),                         # completed
+        ev("sent", 60, reminder_sent_at="2026-12-10T18:00:00+00:00"),  # already reminded
+        {"id": "nodate", "mass_time": None, "roster": []},          # unparseable
+    ]
+    due = _mod._due_reminders(events, now)
+    assert [e["id"] for e, _ in due] == ["due60", "due30"]
+
+    content = _mod._reminder_content(due[0][0], due[0][1], now)
+    assert "<@p1>" in content and "starts in ~60" in content
+    assert "Note: Gate at bridge" in content  # event note rides along in the reminder
 
 
 def test_reminders_endpoint_requires_auth_when_secret_set():

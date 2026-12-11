@@ -12,14 +12,28 @@ create table players (
   created_at timestamptz default now()
 );
 
--- 2. Member preferred weapons (1st, 2nd, 3rd choice)
+-- 2. Member preferred weapons: ordered list, index = priority (0 = top pick).
+--    Canonical catalog names, no duplicates (enforced in POST /profile/save;
+--    duplicates are rejected with 400, the profile UI blocks them live).
 create table player_builds (
   discord_id text primary key references players(discord_id) on delete cascade,
-  choice_1 text,
-  choice_2 text,
-  choice_3 text,
+  weapons text[] not null default '{}',
   updated_at timestamptz default now()
 );
+
+-- Existing databases (pre-weapons array): run once --
+-- alter table player_builds add column if not exists weapons text[] not null default '{}';
+-- Backfill from the old choice_1..3 columns: skip null/empty, dedupe
+-- keep-first (case-insensitive), preserve choice order as priority:
+-- update player_builds pb set weapons = coalesce((
+--   select array_agg(c order by o) from (
+--     select distinct on (lower(c)) c, o
+--     from unnest(array[pb.choice_1, pb.choice_2, pb.choice_3])
+--       with ordinality as t(c, o)
+--     where c is not null and btrim(c) <> ''
+--     order by lower(c), o) s), '{}');
+-- After the app version reading only `weapons` is deployed and verified:
+-- alter table player_builds drop column choice_1, drop column choice_2, drop column choice_3;
 
 -- 3. Reusable comp templates
 create table comp_presets (
@@ -37,8 +51,13 @@ create table events (
   created_by text references players(discord_id),
   roster jsonb not null, -- list of dicts: {"slot_idx": 0, "weapon": "...", "discord_id": null, "locked": false}
   is_completed boolean default false,
+  reminder_sent_at timestamptz, -- set by GET /api/reminders after the 1h-before ping (idempotency)
   created_at timestamptz default now()
 );
+
+-- Existing databases (pre-description / pre-reminder columns): run once --
+-- alter table events add column if not exists description text;
+-- alter table events add column if not exists reminder_sent_at timestamptz;
 
 -- 5. Event Signups
 create table event_signups (

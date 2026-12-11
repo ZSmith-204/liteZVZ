@@ -17,7 +17,7 @@
       <p>Your builds fit this comp: <strong>{{ event.viewer_fit_weapons | join(', ') }}</strong></p>
     {% endif %}
     {% if event.viewer_flex_weapons %}
-      <p><span class="badge">FLEX</span> Flex assignment: <strong>{{ event.viewer_flex_weapons | join(', ') }}</strong> — not in your top 3.</p>
+      <p><span class="badge">FLEX</span> Flex assignment: <strong>{{ event.viewer_flex_weapons | join(', ') }}</strong> — not in your weapon list.</p>
     {% endif %}
 
     <div style="display:flex;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem" aria-label="Intended composition">
@@ -81,7 +81,7 @@
             {% if slot.choice_rank %}
               <span class="badge choice{{ slot.choice_rank }}">#{{ slot.choice_rank }}</span>
             {% elif slot.is_flex %}
-              <span class="badge flex" title="Assigned a weapon outside their top 3">FLEX</span>
+              <span class="badge flex" title="Assigned a weapon outside their listed weapons">FLEX</span>
             {% elif slot.locked %}
               <span class="badge locked">LOCKED</span>
             {% else %}

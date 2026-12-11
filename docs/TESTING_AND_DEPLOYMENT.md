@@ -68,9 +68,9 @@ curl -i http://localhost:3000/caller          # 307 -> /
 **Member flow**
 - [ ] Logged out: `/` shows title + “Sign in with Discord”; opening `/event/<uuid>` while logged out redirects to `/?next=/event/<uuid>`.
 - [ ] First login with no builds → redirected to `/profile`; after logging in via an event link → lands back on that event.
-- [ ] `/profile`: pick 1st/2nd/3rd weapons → Save → inline “Builds saved!” toast; values persist after reload (check `player_builds`).
+- [ ] `/profile`: build an ordered weapon list (add/remove/reorder rows; priority = row order, ≥1 weapon, no duplicates — a duplicate POST returns 400) → Save → inline “Builds saved!” toast; values persist after reload (check `player_builds`). Arriving from an event (`/profile?next=/event/<uuid>`) redirects back to that event after a successful save instead of staying on `/profile`.
 - [ ] Event page: mass-up time shows converted to your local timezone; Sign Up ↔ Leave Event toggles without page reload (HTMX).
-- [ ] Member without builds clicking Sign Up is prompted to `/profile?next=<event>`.
+- [ ] Member without builds clicking Sign Up is prompted to `/profile?next=/event/<uuid>`, and saving builds there lands back on that event.
 
 **Shot-caller flow** (account with `is_shotcaller = true`)
 - [ ] `/caller` loads; as a non-caller it returns **403**.
@@ -100,12 +100,12 @@ Free-tier Supabase pauses after inactivity. Ping `GET /api/health` (runs a `SELE
 
 ### Event notes & ping messages
 
-- **Event note**: Shot callers can add an optional note when creating an event on `/caller` ("Event Note" textarea). It displays on the event page under the title. Requires the `description` column in the `events` table (included in `supabase_schema.sql`; for existing DBs run: `ALTER TABLE events ADD COLUMN description text;`).
+- **Event note**: Shot callers can add an optional note when creating an event on `/caller` ("Event Note" textarea), and edit it anytime from the caller panel on the event page ("Save Note", `POST /event/{id}/note`). It displays on the event page under the title as **Note:**. Requires the `description` column in the `events` table (included in `supabase_schema.sql`; for existing DBs run: `ALTER TABLE events ADD COLUMN description text;`).
 - **Ping message**: On the event page caller panel, the "Ping Assigned Roster" form now has an optional text field. If filled, the message is sent as a second line after the @mentions (e.g. `<@id> <@id>\nMeet at bridge gate!`).
 
 ### Automatic 1-hour reminders (Vercel Cron)
 
-`GET /api/reminders` pings assigned players ~1 hour before mass-up. It's scheduler-agnostic — it just checks for events starting in 55–65 minutes and webhooks the roster.
+`GET /api/reminders` pings assigned players ~1 hour before mass-up. It's scheduler-agnostic — it looks for not-yet-reminded events starting within 65 minutes and webhooks the roster (plus the event note, if any). After a successful ping it stamps `events.reminder_sent_at`, so repeat runs never double-ping; events created less than an hour before mass-up are caught up on the next run.
 
 **Vercel Cron** (`vercel.json` already defines it, runs every 15 min):
 - **Pro plan**: works out of the box (`*/15 * * * *`). Set `CRON_SECRET` in Vercel Project Settings → Environment Variables; Vercel automatically sends `Authorization: Bearer <CRON_SECRET>` to cron endpoints.
@@ -115,7 +115,7 @@ Free-tier Supabase pauses after inactivity. Ping `GET /api/health` (runs a `SELE
 
 **Auth**: If `CRON_SECRET` is set, the endpoint requires `Authorization: Bearer <CRON_SECRET>`. If unset (local dev), no auth is required. For external pingers, include the header if you set the secret.
 
-**Window**: The endpoint checks for events with `mass_time` between now+55min and now+65min. With a 15-min cron, every event gets exactly one reminder ~1 hour before (a 10-min window + 15-min interval means no misses, no doubles under normal conditions).
+**Idempotency**: The endpoint fires on the first run where mass-up is ≤65 minutes away, then stamps `reminder_sent_at` — so cron timing/jitter can't cause misses or doubles (a narrow time-window alone could miss events between runs). Requires `ALTER TABLE events ADD COLUMN reminder_sent_at timestamptz;` on existing DBs; without it, reminders still send but may repeat within the window.
 
 ## 8. Troubleshooting
 

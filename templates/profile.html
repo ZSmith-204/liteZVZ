@@ -4,8 +4,20 @@
   <div class="weapon-picker" style="display:flex;gap:0.5rem;align-items:center">
     <img class="weapon-icon" alt="{{ value or '' }}" width="40" height="40" style="vertical-align:middle{% if not value %};display:none{% endif %}" onerror="this.style.display='none'" {% if value %}src="https://render.albiononline.com/v1/item/{{ value | weapon_item_id }}.png?size=64"{% endif %}>
     <div style="position:relative;flex:1">
-      <input type="text" name="{{ field }}" class="weapon-search" value="{{ value or '' }}" placeholder="Search weapons…" autocomplete="off" required>
+      <input type="text" name="{{ field }}" class="weapon-search" value="{{ value or '' }}" placeholder="Search weapons…" autocomplete="off">
       <div class="weapon-suggestions" hidden style="position:absolute;left:0;right:0;top:100%;z-index:1000;background:var(--pico-background-color);border:1px solid var(--pico-muted-border-color);border-radius:0.25rem;overflow:hidden;box-shadow:0 0.5rem 1rem rgba(0,0,0,0.25)"></div>
+    </div>
+  </div>
+{% endmacro %}
+
+{% macro weapon_row(label, value) %}
+  <div class="weapon-row" style="margin-bottom:0.75rem">
+    <label class="weapon-priority-label">{{ label }}</label>
+    {{ weapon_picker('weapon', value) }}
+    <div class="weapon-controls" {% if not value %}style="display:none"{% endif %}>
+      <button type="button" class="weapon-up secondary" aria-label="Move up" style="width:auto">↑</button>
+      <button type="button" class="weapon-down secondary" aria-label="Move down" style="width:auto">↓</button>
+      <button type="button" class="weapon-remove secondary" style="width:auto">✕ Remove</button>
     </div>
   </div>
 {% endmacro %}
@@ -15,25 +27,34 @@
 {% block content %}
 <section>
   <h2>My Builds</h2>
-  <p>Search for your top 3 weapons (pick from the suggestions). Shot callers use these to auto-fill rosters.</p>
-  <p><small>Type to search — at most 3 suggestions are shown. Use ↑/↓ and Enter, or click a suggestion.</small></p>
+  <p>Search for your weapons in priority order — the first row is your top pick. Add as many as you like, no duplicates. Shot callers use these to auto-fill rosters.</p>
+  <p><small>Type to search — at most 3 suggestions are shown. Use ↑/↓ and Enter, or click a suggestion. Reorder rows with ↑/↓; row order is your priority.</small></p>
+
+  {% set save_next = next_url if next_url and next_url != '/profile' else none %}
+  {% if save_next %}
+    <p>After saving, you'll be brought back to <a href="{{ save_next }}">where you came from</a>.</p>
+  {% endif %}
 
   <div id="toast"></div>
+  <p id="duplicate-warning" role="alert" hidden style="color:var(--pico-del-color,#c0392b)"></p>
 
-  <form hx-post="/profile/save" hx-target="#toast" hx-swap="innerHTML">
-    <label>1st Choice</label>
-    {{ weapon_picker('choice_1', builds.choice_1 if builds else none) }}
-
-    <label>2nd Choice</label>
-    {{ weapon_picker('choice_2', builds.choice_2 if builds else none) }}
-
-    <label>3rd Choice</label>
-    {{ weapon_picker('choice_3', builds.choice_3 if builds else none) }}
+  <form id="builds-form" method="post" action="/profile/save{% if save_next %}?next={{ save_next }}{% endif %}" hx-post="/profile/save{% if save_next %}?next={{ save_next }}{% endif %}" hx-target="#toast" hx-swap="innerHTML">
+    {% if save_next %}<input type="hidden" name="next" value="{{ save_next }}">{% endif %}
+    <div class="weapon-rows">
+      {% for value in builds or [] %}
+        {{ weapon_row('Priority #' ~ loop.index, value) }}
+      {% endfor %}
+      {{ weapon_row('Add a weapon', none) }}
+    </div>
 
     <div class="group">
+      <button type="button" id="add-weapon" class="secondary" style="width:auto">+ Add weapon</button>
       <button type="submit">Save Builds</button>
     </div>
   </form>
+
+  {# Blank row markup cloned by the inline script when adding/reordering rows. #}
+  <template id="weapon-row-template">{{ weapon_row('Add a weapon', none) }}</template>
 
   {% if active_event %}
     <p>
@@ -43,4 +64,122 @@
 </section>
 
 {% include "partials/weapon_search_js.html" %}
+<script>
+  // Dynamic ordered weapon rows: DOM order = priority. Add/remove/reorder
+  // rows, renumber labels, keep exactly one trailing blank row, and block
+  // duplicates client-side (the server rejects them with 400 regardless).
+  (function () {
+    const form = document.getElementById('builds-form');
+    if (!form) return;
+    const warning = document.getElementById('duplicate-warning');
+    const rows = () => [...form.querySelectorAll('.weapon-row')];
+    const inputOf = (row) => row.querySelector('.weapon-search');
+    const canonicalKey = (value) => {
+      const w = window.weaponSearch ? window.weaponSearch.byName(value) : null;
+      return (w ? w.name : String(value || '')).trim().toLowerCase();
+    };
+    function blankRow() {
+      const t = document.getElementById('weapon-row-template');
+      return t ? t.content.firstElementChild.cloneNode(true) : null;
+    }
+    function renumber() {
+      let n = 0;
+      rows().forEach((row) => {
+        const filled = !!inputOf(row).value.trim();
+        if (filled) n += 1;
+        row.querySelector('.weapon-priority-label').textContent =
+          filled ? 'Priority #' + n : 'Add a weapon';
+        row.querySelector('.weapon-controls').style.display = filled ? '' : 'none';
+      });
+    }
+    function ensureBlankRow() {
+      if (rows().some((r) => !inputOf(r).value.trim())) return;
+      const blank = blankRow();
+      if (blank) form.querySelector('.weapon-rows').appendChild(blank);
+    }
+    function filledSibling(row, dir) {
+      const sib = dir < 0 ? row.previousElementSibling : row.nextElementSibling;
+      return sib && sib.classList.contains('weapon-row') && inputOf(sib).value.trim() ? sib : null;
+    }
+    function findDuplicate() {
+      const seen = new Map();
+      for (const row of rows()) {
+        const input = inputOf(row);
+        if (!input.value.trim()) continue;
+        const key = canonicalKey(input.value);
+        if (seen.has(key)) return { input, other: seen.get(key) };
+        seen.set(key, input);
+      }
+      return null;
+    }
+    function clearMarks() {
+      rows().forEach((r) => { const i = inputOf(r); i.removeAttribute('aria-invalid'); i.style.outline = ''; });
+      warning.hidden = true;
+    }
+    function markDuplicate(dup) {
+      clearMarks();
+      [dup.input, dup.other].forEach((i) => {
+        i.setAttribute('aria-invalid', 'true');
+        i.style.outline = '2px solid var(--pico-del-color,#c0392b)';
+      });
+      warning.textContent = '"' + dup.input.value.trim() + '" is already in your list — remove the duplicate first.';
+      warning.hidden = false;
+    }
+
+    form.addEventListener('weapon-selected', (e) => {
+      renumber();
+      const dup = findDuplicate();
+      if (dup && dup.input === e.target) {
+        e.target.value = '';
+        delete e.target.dataset.selected;
+        const icon = e.target.closest('.weapon-picker')?.querySelector('.weapon-icon');
+        if (icon) icon.style.display = 'none';
+        markDuplicate(dup);
+        renumber();
+        e.target.focus();
+        return;
+      }
+      clearMarks();
+      ensureBlankRow();
+      renumber();
+    });
+
+    form.addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      if (btn.id === 'add-weapon') {
+        const blank = blankRow();
+        if (blank) { form.querySelector('.weapon-rows').appendChild(blank); inputOf(blank).focus(); }
+        return;
+      }
+      const row = btn.closest('.weapon-row');
+      if (!row) return;
+      if (btn.classList.contains('weapon-remove')) {
+        row.remove();
+      } else if (btn.classList.contains('weapon-up')) {
+        const sib = filledSibling(row, -1);
+        if (sib) row.parentNode.insertBefore(row, sib);
+      } else if (btn.classList.contains('weapon-down')) {
+        const sib = filledSibling(row, 1);
+        if (sib) row.parentNode.insertBefore(sib, row);
+      } else return;
+      clearMarks();
+      ensureBlankRow();
+      renumber();
+    });
+
+    form.addEventListener('input', (e) => {
+      if (e.target.classList?.contains('weapon-search')) renumber();
+    });
+
+    // Capture phase, after weapon_search_js canonicalises typed names:
+    // never submit a list containing the same weapon twice.
+    form.addEventListener('submit', (e) => {
+      const dup = findDuplicate();
+      if (dup) { e.preventDefault(); markDuplicate(dup); dup.input.focus(); }
+    }, true);
+
+    renumber();
+  })();
+</script>
 {% endblock %}

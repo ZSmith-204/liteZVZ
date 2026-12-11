@@ -3,7 +3,7 @@
 ## 1. Project Overview & Goals
 A lightweight, mobile-first web application for Albion Online guilds to manage Call-to-Arms (CTA) signups, automatic party composition slotting, and Discord reminders.
 
-* **Primary Goal:** Zero-training UX. Guild members log in once to save their top 3 weapons; shot callers create events, auto-fill rosters based on member preferences and attendance, and ping assigned players in Discord.
+* **Primary Goal:** Zero-training UX. Guild members log in once to save their weapons in priority order; shot callers create events, auto-fill rosters based on member preferences and attendance, and ping assigned players in Discord.
 * **Scale & Budget:** Built to run at **$0.00/month** on serverless free tiers for ~20–100 guild members and 1–2 active shot callers.
 
 ---
@@ -26,7 +26,7 @@ albion-comp-tool/
 ├── templates/
 │ ├── base.html # Pico CSS + HTMX CDN imports and minimal nav
 │ ├── landing.html # Route 1: / (Discord Login)
-│ ├── profile.html # Route 2: /profile (Member 1st/2nd/3rd weapon setup)
+│ ├── profile.html # Route 2: /profile (Member ordered weapon-list setup)
 │ ├── event.html # Route 3: /event/{uuid} (Public signup & live roster)
 │ ├── caller.html # Route 4: /caller (Create event & manage comps)
 │ └── partials/
@@ -52,15 +52,15 @@ albion-comp-tool/
 
 ### Page 2: `/profile` — Member Weapon Preferences
 * **Access:** Any logged-in user.
-* **UI:** Three searchable dropdowns (**1st Choice**, **2nd Choice**, **3rd Choice**) populated from `weapons.py` (showing Role + Weapon Name), plus a **Save** button.
+* **UI:** A dynamic ordered list of searchable weapon pickers (`weapons.py` catalog): add/remove/reorder rows, row order is priority (`#1`, `#2`, …), at least 1 weapon, no duplicates (duplicates are blocked live in the UI and rejected with `400` by `POST /profile/save`), plus a **Save** button.
 * **Behavior:** Updates `player_builds` in Supabase and displays an HTMX inline confirmation toast (`"Builds saved!"`). Shows a link back to any active event if one exists.
 
 ### Page 3: `/event/{uuid}` — Event Signup & Live Roster (Mobile-First)
 * **Access:** Viewable by any logged-in user (or redirects to `/?next=/event/{uuid}` if logged out).
 * **UI:**
   * Event Title, Mass-Up Time (rendered in UTC and auto-converted to viewer's local timezone via inline JS), and Description.
-  * **Member Action:** One large **"Sign Up"** / **"Leave Event"** toggle button (HTMX swap). If user hasn't set weapons yet, prompts them to `/profile?next=/event/{uuid}`.
-  * **Live Roster Display:** Shows Party slots (Weapon Icon via Albion Render API, Role, Weapon Name, Assigned Player, and Choice Badge `#1`/`#2`/`#3` or `OPEN`) plus a **Bench / Unassigned** list below.
+  * **Member Action:** One large **"Sign Up"** / **"Leave Event"** toggle button (HTMX swap). If user hasn't set weapons yet, prompts them to `/profile?next=/event/{uuid}` (ordered weapon list, at least 1, no duplicates).
+  * **Live Roster Display:** Shows Party slots (Weapon Icon via Albion Render API, Role, Weapon Name, Assigned Player, and Choice Badge `#N` (priority rank) or `OPEN`) plus a **Bench / Unassigned** list below.
   * **Caller Controls (Shown ONLY if `user.is_shotcaller == True`):**
     * **"Auto-Fill Roster"** button (HTMX POST).
     * **"Ping Assigned Roster"** button (fires Discord webhook with `<@discord_id>` mentions).
@@ -89,12 +89,10 @@ create table players (
   created_at timestamptz default now()
 );
 
--- 2. Member preferred weapons (1st, 2nd, 3rd choice)
+-- 2. Member preferred weapons: ordered list, index = priority (0 = top pick)
 create table player_builds (
   discord_id text primary key references players(discord_id) on delete cascade,
-  choice_1 text,
-  choice_2 text,
-  choice_3 text,
+  weapons text[] not null default '{}',
   updated_at timestamptz default now()
 );
 
@@ -130,13 +128,13 @@ create table event_signups (
 ## 5. Auto-Fill Algorithm Specification (`api/autofill.py`)
 
 1. **Preserve Locked Slots:** Filter out slots where `locked == True` and remove their assigned `discord_id` from the available signup pool.
-2. **Scarcity-First Ordering:** Sort remaining unlocked slots in ascending order by the number of available signed-up players who have that slot's `weapon` in `[choice_1, choice_2, choice_3]`. *(Ensures rare tanks/supports are filled before common DPS).*
+2. **Scarcity-First Ordering:** Sort remaining unlocked slots in ascending order by the number of available signed-up players who have that slot's `weapon` anywhere in their ordered `weapons` list. *(Ensures rare tanks/supports are filled before common DPS).*
 3. **Weighted Scoring Formula:** For each candidate eligible for a slot:
-   * `pref_weight`: `100` for `choice_1`, `60` for `choice_2`, `30` for `choice_3`.
+   * `pref_weight`: `100` / `60` / `30` for ranks 1 / 2 / 3, then a flat `15` for every rank >= 4.
    * `attendance_bonus`: `min(ctas_attended * 2, 30)`.
    * `jitter`: `random.uniform(0.0, 1.0)`.
    * `total_score = pref_weight + attendance_bonus + jitter`.
-4. **Assignment:** Assign the highest-scoring available player to the slot, record their `choice_rank` (`1`, `2`, or `3`), and remove them from the available pool. Mark slots with zero eligible candidates as `OPEN`.
+4. **Assignment:** Assign the highest-scoring available player to the slot, record their `choice_rank` (1-based position in their weapon list), and remove them from the available pool. Mark slots with zero eligible candidates as `OPEN`.
 
 ---
 

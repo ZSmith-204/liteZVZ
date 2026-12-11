@@ -83,13 +83,13 @@
             </form>
           {% else %}
             <p>
-              <a href="/profile?next={{ event.id }}" class="button">Sign Up</a> — please set your 1st/2nd/3rd weapon choice first.
+              <a href="/profile?next=/event/{{ event.id }}" class="button">Sign Up</a> — please set your weapons first.
             </p>
           {% endif %}
         </div>
       </div>
       {% if event.description %}
-        <p class="event-desc"><strong>Description:</strong> {{ event.description }}</p>
+        <p class="event-desc"><strong>Note:</strong> {{ event.description }}</p>
       {% endif %}
 
       <!-- Intended comp + live roster: single partial so HTMX swaps refresh the comp strip too -->
@@ -105,7 +105,7 @@
           <button type="submit">Auto-Fill Roster</button>
           <label>
             <input type="checkbox" name="allow_flex" checked>
-            Flex-fill remaining players into OPEN slots (outside their top 3)
+            Flex-fill remaining players into OPEN slots (outside their listed weapons)
           </label>
         </form>
         <form hx-post="/event/{{ event.id }}/autofill" hx-target="#roster" hx-swap="outerHTML" method="post">
@@ -118,6 +118,10 @@
           <button type="submit">Ping Assigned Roster</button>
         </form>
         <div id="ping-notification"></div>
+        <form method="post" action="/event/{{ event.id }}/note">
+          <textarea name="description" rows="2" maxlength="2000" placeholder="Event note shown to everyone (e.g. meet-up spot, gear requirements)…" aria-label="Event note" style="flex:1;min-width:200px;margin:0">{{ event.description or '' }}</textarea>
+          <button type="submit" class="secondary">Save Note</button>
+        </form>
       </div>
 
       <div class="slot-grid">
@@ -125,7 +129,7 @@
           <form class="slot-control slot-card" hx-post="/event/{{ event.id }}/slot/{{ slot.slot_idx }}" hx-target="#roster" hx-swap="outerHTML">
             <div class="slot-card-head">
               <span class="slot-num">#{{ slot.slot_idx + 1 }}</span>
-              {% if slot.is_flex %}<span class="badge flex" title="Assigned a weapon outside their top 3">FLEX</span>{% endif %}
+              {% if slot.is_flex %}<span class="badge flex" title="Assigned a weapon outside their listed weapons">FLEX</span>{% endif %}
               <label class="slot-lock">
                 <input type="checkbox" name="locked" {% if slot.locked %}checked{% endif %}> Lock
               </label>
