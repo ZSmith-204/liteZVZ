@@ -920,6 +920,35 @@ async def caller_create(request: Request,
     if not resp.data:
         raise HTTPException(status_code=500, detail="Failed to create event.")
     event = resp.data[0]
+
+    # Auto-signup the caller to their own event, then place them in a slot
+    # matching their weapon build (if any) and lock that slot.
+    try:
+        supabase_admin.table("event_signups").upsert({
+            "event_id": event["id"],
+            "discord_id": caller["discord_id"],
+        }).execute()
+        caller_builds = get_player_builds(caller["discord_id"])
+        if caller_builds:
+            from autofill import AutofillEngine
+            roster = [dict(s) for s in (event.get("roster") or [])]
+            result = AutofillEngine({}).run(
+                roster,
+                [caller["discord_id"]],
+                {caller["discord_id"]: caller_builds},
+                allow_flex=False,
+            )
+            for a in result.assignments:
+                if a.get("discord_id") == caller["discord_id"]:
+                    for slot in roster:
+                        if slot.get("slot_idx") == a["slot_idx"]:
+                            slot["discord_id"] = a["discord_id"]
+                            slot["locked"] = True
+                    break
+            _save_roster(event["id"], roster)
+    except Exception:
+        pass  # Event exists; auto-signup/assign is best-effort.
+
     event_link = f"{APP_BASE_URL}/event/{event['id']}"
     try:
         from discord_webhook import post_event_signup

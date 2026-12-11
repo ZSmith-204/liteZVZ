@@ -611,3 +611,198 @@ def test_reminders_endpoint_no_auth_when_secret_unset():
     finally:
         _mod.CRON_SECRET = original
         _mod.supabase = original_sb
+
+
+def test_caller_create_auto_signs_up_and_locks_matching_slot(monkeypatch):
+    """Caller creates event -> auto signup -> autofill assigns to matching build slot -> locked."""
+    captured = {"events": [], "event_signups": [], "roster_updates": []}
+
+    class FakeResp:
+        def __init__(self, data):
+            self.data = data
+
+    class FakeTable:
+        def __init__(self, name):
+            self.name = name
+            self._pending = None
+
+        def insert(self, payload):
+            captured[self.name].append(payload)
+            # Return the inserted payload with a generated id on execute().
+            if self.name == "events":
+                row = dict(payload)
+                row["id"] = TEST_EVENT_ID
+                self._pending = [row]
+            else:
+                self._pending = [payload]
+            return self
+
+        def upsert(self, payload):
+            captured[self.name].append(payload)
+            return self
+
+        def update(self, payload):
+            if self.name == "events":
+                captured["roster_updates"].append(payload)
+            return self
+
+        def eq(self, *a, **k):
+            return self
+
+        def select(self, *a, **k):
+            return self
+
+        def limit(self, *a, **k):
+            return self
+
+        def execute(self):
+            if self._pending is not None:
+                return FakeResponse(self._pending)
+            if self.name == "player_builds":
+                return FakeResponse([{"discord_id": "caller1", "weapons": ["Heavy Mace", "Hallowfall"]}])
+            if self.name == "events":
+                return FakeResponse([{"id": TEST_EVENT_ID, "title": "Test", "roster": []}])
+            return FakeResponse([])
+
+    class FakeResponse:
+        def __init__(self, data):
+            self.data = [data] if isinstance(data, dict) else data
+
+    class FakeSB:
+        def table(self, name):
+            assert name in ("events", "event_signups", "player_builds", "comp_presets", "players"), f"unexpected table {name}"
+            return FakeTable(name)
+
+    fake_sb = FakeSB()
+    original_admin = _mod.supabase_admin
+    original_sb = _mod.supabase
+    try:
+        _mod.supabase_admin = fake_sb
+        _mod.supabase = fake_sb
+        caller = {"discord_id": "caller1", "username": "Caller", "is_shotcaller": True}
+        _mod.app.dependency_overrides[_mod.get_current_user] = lambda: caller
+        _mod.app.dependency_overrides[_mod.require_shotcaller] = lambda: caller
+
+        # Create an event with slots: Heavy Mace (matches caller #1 pick), Hallowfall (#2), Longbow (no match)
+        r = client.post("/caller", data={
+            "title": "Test Event",
+            "mass_time": "2026-12-11T20:00:00",
+            "slot_weapon": ["Heavy Mace", "Hallowfall", "Longbow"],
+        }, follow_redirects=False)
+        assert r.status_code == 303
+        assert r.headers["location"] == f"/event/{TEST_EVENT_ID}"
+
+        # Event was inserted
+        assert len(captured["events"]) == 1
+        assert captured["events"][0]["title"] == "Test Event"
+
+        # Caller was auto-signed up (event_signups upsert called)
+        assert len(captured["event_signups"]) == 1
+        assert captured["event_signups"][0] == {"event_id": TEST_EVENT_ID, "discord_id": "caller1"}
+
+        # Roster was updated with caller assigned to Heavy Mace slot (idx 0) and locked
+        assert len(captured["roster_updates"]) == 1
+        roster = captured["roster_updates"][0]["roster"]
+        assert len(roster) == 3
+        assert roster[0]["weapon"] == "Heavy Mace"
+        assert roster[0]["discord_id"] == "caller1"
+        assert roster[0]["locked"] is True
+        # Other slots remain open and unlocked
+        assert roster[1]["weapon"] == "Hallowfall"
+        assert roster[1]["discord_id"] is None
+        assert roster[1]["locked"] is False
+        assert roster[2]["weapon"] == "Longbow"
+        assert roster[2]["discord_id"] is None
+    finally:
+        _mod.supabase_admin = original_admin
+        _mod.supabase = original_sb
+        _mod.app.dependency_overrides.pop(_mod.get_current_user, None)
+        _mod.app.dependency_overrides.pop(_mod.require_shotcaller, None)
+
+
+def test_caller_create_without_builds_signs_up_but_no_assignment(monkeypatch):
+    """Caller with no builds still gets auto-signed up, but no slot assignment/lock."""
+    captured = {"events": [], "event_signups": [], "roster_updates": []}
+
+    class FakeResp:
+        def __init__(self, data):
+            self.data = data
+
+    class FakeTable:
+        def __init__(self, name):
+            self.name = name
+            self._pending = None
+
+        def insert(self, payload):
+            captured[self.name].append(payload)
+            if self.name == "events":
+                row = dict(payload)
+                row["id"] = TEST_EVENT_ID
+                self._pending = [row]
+            else:
+                self._pending = [payload]
+            return self
+
+        def upsert(self, payload):
+            captured[self.name].append(payload)
+            return self
+
+        def update(self, payload):
+            if self.name == "events":
+                captured["roster_updates"].append(payload)
+            return self
+
+        def eq(self, *a, **k):
+            return self
+
+        def select(self, *a, **k):
+            return self
+
+        def limit(self, *a, **k):
+            return self
+
+        def execute(self):
+            if self._pending is not None:
+                return FakeResponse(self._pending)
+            if self.name == "player_builds":
+                return FakeResponse([])  # no builds
+            if self.name == "events":
+                return FakeResponse([{"id": TEST_EVENT_ID, "title": "Test", "roster": []}])
+            return FakeResponse([])
+
+    class FakeResponse:
+        def __init__(self, data):
+            self.data = [data] if isinstance(data, dict) else data
+
+    class FakeSB:
+        def table(self, name):
+            assert name in ("events", "event_signups", "player_builds", "comp_presets", "players")
+            return FakeTable(name)
+
+    fake_sb = FakeSB()
+    original_admin = _mod.supabase_admin
+    original_sb = _mod.supabase
+    try:
+        _mod.supabase_admin = fake_sb
+        _mod.supabase = fake_sb
+        caller = {"discord_id": "caller1", "username": "Caller", "is_shotcaller": True}
+        _mod.app.dependency_overrides[_mod.get_current_user] = lambda: caller
+        _mod.app.dependency_overrides[_mod.require_shotcaller] = lambda: caller
+
+        r = client.post("/caller", data={
+            "title": "Test Event",
+            "mass_time": "2026-12-11T20:00:00",
+            "slot_weapon": ["Heavy Mace"],
+        }, follow_redirects=False)
+        assert r.status_code == 303
+
+        # Signed up even without builds
+        assert len(captured["event_signups"]) == 1
+        assert captured["event_signups"][0]["discord_id"] == "caller1"
+        # No roster update (no assignment/lock when no builds)
+        assert captured["roster_updates"] == []
+    finally:
+        _mod.supabase_admin = original_admin
+        _mod.supabase = original_sb
+        _mod.app.dependency_overrides.pop(_mod.get_current_user, None)
+        _mod.app.dependency_overrides.pop(_mod.require_shotcaller, None)
