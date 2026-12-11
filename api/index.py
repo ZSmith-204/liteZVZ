@@ -690,6 +690,113 @@ async def event_slot(request: Request, event_id: str, slot_idx: int,
     return _roster_response(request, event_id, caller)
 
 
+def _first_form_list(form, names) -> list:
+    """First non-empty repeated field among `names` (primary + aliases)."""
+    for name in names:
+        values = form.getlist(name)
+        if values:
+            return values
+    return []
+
+
+def _rebuild_roster(old_roster: list, submitted: list) -> list:
+    """Build the new roster from a retroactive comp edit.
+
+    `submitted` is a list of (weapon, existing_slot_idx) pairs in the new
+    slot order. A pair whose existing_slot_idx matches an old slot carries
+    over that slot's assigned player and lock flag (the assignee stays even
+    if the weapon changed, becoming flex if it no longer fits their builds);
+    pairs with no/unknown/duplicate existing index start OPEN. When no
+    existing indexes were submitted at all (`existing` is None for every
+    pair), assignment is preserved positionally: new slot i inherits old
+    slot i. Old slots not submitted are dropped — their players stay signed
+    up and fall back to the bench. slot_idx is re-sequenced 0..n-1.
+    """
+    old = [dict(s) if isinstance(s, dict) else {"weapon": str(s)}
+           for s in (old_roster or [])]
+    old_by_idx = {}
+    for pos, slot in enumerate(old):
+        try:
+            idx = int(slot.get("slot_idx", pos))
+        except (TypeError, ValueError):
+            idx = pos
+        old_by_idx[idx] = slot
+    explicit = any(existing not in (None, "") for _, existing in submitted)
+    used_idx, used_players, roster = set(), set(), []
+    for i, (weapon, existing) in enumerate(submitted):
+        source = None
+        if explicit:
+            try:
+                idx = int(existing)
+            except (TypeError, ValueError):
+                idx = None
+            if idx is not None and idx in old_by_idx and idx not in used_idx:
+                source = old_by_idx[idx]
+                used_idx.add(idx)
+        elif i < len(old):
+            source = old[i]
+        pid = source.get("discord_id") if source else None
+        if pid and pid in used_players:
+            pid = None
+        if pid:
+            used_players.add(pid)
+        roster.append({
+            "slot_idx": i, "weapon": weapon, "discord_id": pid,
+            "locked": bool(source.get("locked")) if source else False,
+        })
+    return roster
+
+
+@app.post("/event/{event_id}/comp")
+@app.post("/caller/events/{event_id}/comp")
+async def event_comp(request: Request, event_id: str,
+                     caller: Dict[str, Any] = Depends(require_shotcaller)):
+    """Retroactively replace an event's team comp (caller only).
+
+    Form fields (same names as the /caller comp builder): repeated
+    `slot_weapon` in slot order, plus a parallel repeated
+    `existing_slot_idx` identifying which existing slot each row came from
+    (blank for newly added slots). Submitted rows keep their assignee/lock;
+    new rows start OPEN; omitted slots are dropped (player -> bench).
+    Without `existing_slot_idx` fields, assignments carry over by position.
+    """
+    raw = get_event_by_id(event_id)
+    if not raw:
+        raise HTTPException(status_code=404, detail="Event not found")
+    if raw.get("is_completed"):
+        raise HTTPException(status_code=400,
+                            detail="Event is completed; its comp can no longer be changed.")
+    form = await request.form()
+    raw_weapons = _first_form_list(form, ("slot_weapon", "slot_weapons", "weapon"))
+    raw_existing = _first_form_list(
+        form, ("existing_slot_idx", "slot_existing_idx", "existing_idx", "slot_idx"))
+    submitted = []
+    for pos, value in enumerate(raw_weapons):
+        if not value or not str(value).strip():
+            continue
+        canonical = _canonical_weapon_name(value)
+        if not canonical:
+            raise HTTPException(status_code=400, detail=f"Unknown weapon: {value}")
+        existing = raw_existing[pos] if pos < len(raw_existing) else ""
+        submitted.append((canonical, existing))
+    if not submitted:
+        raise HTTPException(status_code=400,
+                            detail="At least one slot is required.")
+    _save_roster(event_id, _rebuild_roster(raw.get("roster") or [], submitted))
+    viewer_builds = get_player_builds(caller["discord_id"])
+    enriched = enrich_event(get_event_by_id(event_id), viewer_builds=viewer_builds,
+                            viewer_discord_id=caller["discord_id"])
+    if request.headers.get("HX-Request"):
+        # Roster fragment in the body, but HX-Redirect reloads the page so
+        # the caller's per-slot cards (outside #roster) rebuild to match the
+        # new comp size/weapons instead of going stale.
+        resp = templates.TemplateResponse(request, "partials/roster.html",
+                                          {"event": enriched})
+        resp.headers["HX-Redirect"] = f"/event/{event_id}"
+        return resp
+    return RedirectResponse(url=f"/event/{event_id}", status_code=status.HTTP_303_SEE_OTHER)
+
+
 @app.post("/event/{event_id}/ping")
 async def event_ping(request: Request, event_id: str,
                      caller: Dict[str, Any] = Depends(require_shotcaller)):

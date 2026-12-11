@@ -806,3 +806,208 @@ def test_caller_create_without_builds_signs_up_but_no_assignment(monkeypatch):
         _mod.supabase = original_sb
         _mod.app.dependency_overrides.pop(_mod.get_current_user, None)
         _mod.app.dependency_overrides.pop(_mod.require_shotcaller, None)
+
+
+# --- Retroactive comp edit: POST /event/{id}/comp (caller only) ---
+
+def _comp_event(is_completed=False):
+    return {
+        "id": TEST_EVENT_ID, "title": "Brawl", "is_completed": is_completed,
+        "mass_time": "2026-12-11T20:00:00+00:00",
+        "roster": [
+            {"slot_idx": 0, "weapon": "Heavy Mace", "discord_id": "p1", "locked": True},
+            {"slot_idx": 1, "weapon": "Hallowfall", "discord_id": "p2", "locked": False},
+            {"slot_idx": 2, "weapon": "Longbow", "discord_id": "p3", "locked": False},
+        ],
+    }
+
+
+def _setup_comp_edit(monkeypatch, event, user):
+    """Wire a mutable fake Supabase (events row only) + auth overrides."""
+    captured = {"updates": []}
+
+    class FakeResp:
+        def __init__(self, data):
+            self.data = data
+
+    class FakeTable:
+        def __init__(self, name):
+            self.name = name
+
+        def select(self, *a, **k):
+            return self
+
+        def eq(self, *a, **k):
+            return self
+
+        def limit(self, *a, **k):
+            return self
+
+        def in_(self, *a, **k):
+            return self
+
+        def update(self, payload):
+            captured["updates"].append(payload)
+            event.update(payload)
+            return self
+
+        def execute(self):
+            return FakeResp([dict(event)] if self.name == "events" else [])
+
+    class FakeSB:
+        def table(self, name):
+            return FakeTable(name)
+
+    fake = FakeSB()
+    monkeypatch.setattr(_mod, "supabase", fake)
+    monkeypatch.setattr(_mod, "supabase_admin", fake)
+    _mod.app.dependency_overrides[_mod.get_current_user] = lambda: user
+    _mod.app.dependency_overrides[_mod.require_shotcaller] = lambda: user
+    return captured
+
+
+def _pop_auth_overrides():
+    _mod.app.dependency_overrides.pop(_mod.get_current_user, None)
+    _mod.app.dependency_overrides.pop(_mod.require_shotcaller, None)
+
+
+_CALLER = {"discord_id": "c1", "username": "C", "is_shotcaller": True}
+
+
+def test_rebuild_roster_preserves_by_existing_idx_and_never_double_assigns():
+    old = [
+        {"slot_idx": 0, "weapon": "Heavy Mace", "discord_id": "p1", "locked": True},
+        {"slot_idx": 1, "weapon": "Hallowfall", "discord_id": "p2", "locked": False},
+    ]
+    # Duplicate existing idx: first row wins p1+lock, second starts OPEN.
+    roster = _mod._rebuild_roster(old, [("Heavy Mace", "0"), ("Hallowfall", "0"),
+                                        ("Longbow", "")])
+    assert roster == [
+        {"slot_idx": 0, "weapon": "Heavy Mace", "discord_id": "p1", "locked": True},
+        {"slot_idx": 1, "weapon": "Hallowfall", "discord_id": None, "locked": False},
+        {"slot_idx": 2, "weapon": "Longbow", "discord_id": None, "locked": False},
+    ]
+    # No existing indexes at all: positional carry-over.
+    roster = _mod._rebuild_roster(old, [("Broadsword", ""), ("Longbow", "")])
+    assert [s["discord_id"] for s in roster] == ["p1", "p2"]
+    assert roster[0]["locked"] is True
+
+
+def test_event_comp_edit_keeps_assignees_locks_and_drops_removed_slots(monkeypatch):
+    event = _comp_event()
+    captured = _setup_comp_edit(monkeypatch, event, dict(_CALLER))
+    try:
+        hx = {"HX-Request": "true"}
+        r = client.post(f"/event/{TEST_EVENT_ID}/comp", headers=hx,
+                        data={"slot_weapon": ["Broadsword", "Heavy Mace", "Longbow"],
+                              "existing_slot_idx": ["1", "0", ""]},
+                        follow_redirects=False)
+        assert r.status_code == 200
+        assert r.headers.get("HX-Redirect") == f"/event/{TEST_EVENT_ID}"
+        assert "Broadsword" in r.text  # roster partial reflects the new comp
+        roster = captured["updates"][0]["roster"]
+        assert roster == [
+            # Weapon changed in place: p2 stays (now flex), lock kept from old slot 1.
+            {"slot_idx": 0, "weapon": "Broadsword", "discord_id": "p2", "locked": False},
+            # Reordered row keeps old slot 0's player + lock.
+            {"slot_idx": 1, "weapon": "Heavy Mace", "discord_id": "p1", "locked": True},
+            # Brand-new slot starts OPEN; old slot 2 (p3) dropped -> bench.
+            {"slot_idx": 2, "weapon": "Longbow", "discord_id": None, "locked": False},
+        ]
+        assert "p3" not in {s["discord_id"] for s in roster}
+
+        # Non-HTMX submit: 303 to the event page.
+        r = client.post(f"/event/{TEST_EVENT_ID}/comp", follow_redirects=False,
+                        data={"slot_weapon": ["Heavy Mace"]})
+        assert r.status_code == 303 and r.headers["location"] == f"/event/{TEST_EVENT_ID}"
+        # No existing_slot_idx fields: positional fallback inherits slot 0 (p2/broadsword row).
+        assert captured["updates"][1]["roster"] == [
+            {"slot_idx": 0, "weapon": "Heavy Mace", "discord_id": "p2", "locked": False}]
+    finally:
+        _pop_auth_overrides()
+
+
+def test_event_comp_edit_is_caller_only(monkeypatch):
+    event = _comp_event()
+    captured = _setup_comp_edit(
+        monkeypatch, event, {"discord_id": "m1", "username": "M", "is_shotcaller": False})
+    try:
+        # Only get_current_user stays overridden: require_shotcaller runs for real.
+        _mod.app.dependency_overrides.pop(_mod.require_shotcaller, None)
+        r = client.post(f"/event/{TEST_EVENT_ID}/comp", follow_redirects=False,
+                        data={"slot_weapon": ["Heavy Mace"]})
+        assert r.status_code == 403  # logged-in non-caller
+        assert captured["updates"] == []
+        # Alias route is guarded too.
+        r = client.post(f"/caller/events/{TEST_EVENT_ID}/comp", follow_redirects=False,
+                        data={"slot_weapon": ["Heavy Mace"]})
+        assert r.status_code == 403 and captured["updates"] == []
+    finally:
+        _pop_auth_overrides()
+
+    # Logged out entirely: redirected to login, nothing written.
+    captured2 = _setup_comp_edit(monkeypatch, _comp_event(), dict(_CALLER))
+    _pop_auth_overrides()
+    r = client.post(f"/event/{TEST_EVENT_ID}/comp", follow_redirects=False,
+                    data={"slot_weapon": ["Heavy Mace"]})
+    assert r.status_code == 307 and r.headers["location"] == "/"
+    assert captured2["updates"] == []
+
+
+def test_event_comp_edit_validation(monkeypatch):
+    event = _comp_event()
+    captured = _setup_comp_edit(monkeypatch, event, dict(_CALLER))
+    try:
+        r = client.post(f"/event/{TEST_EVENT_ID}/comp", follow_redirects=False,
+                        data={"slot_weapon": ["Not A Weapon"]})
+        assert r.status_code == 400 and "Unknown weapon" in r.text
+        r = client.post(f"/event/{TEST_EVENT_ID}/comp", follow_redirects=False,
+                        data={"slot_weapon": ["", "  "]})
+        assert r.status_code == 400 and "At least one slot" in r.text
+        r = client.post(f"/event/{TEST_EVENT_ID}/comp", follow_redirects=False,
+                        data={"slot_weapon": ["Heavy"]})  # partial text rejected
+        assert r.status_code == 400
+        assert captured["updates"] == []  # validation failures never write
+
+        # Duplicate weapons are legal in a comp (multiple slots per weapon).
+        r = client.post(f"/event/{TEST_EVENT_ID}/comp", follow_redirects=False,
+                        data={"slot_weapon": ["Hallowfall", "hallowfall"]})
+        assert r.status_code == 303
+        assert [s["weapon"] for s in captured["updates"][0]["roster"]] == [
+            "Hallowfall", "Hallowfall"]
+    finally:
+        _pop_auth_overrides()
+
+    # Completed events are immutable.
+    captured = _setup_comp_edit(monkeypatch, _comp_event(is_completed=True), dict(_CALLER))
+    try:
+        r = client.post(f"/event/{TEST_EVENT_ID}/comp", follow_redirects=False,
+                        data={"slot_weapon": ["Heavy Mace"]})
+        assert r.status_code == 400 and captured["updates"] == []
+    finally:
+        _pop_auth_overrides()
+
+
+def test_event_page_comp_editor_caller_only():
+    from weapons import WEAPON_CATALOG
+    roster = [{"slot_idx": 0, "weapon": "Heavy Mace", "item_id": "T4_2H_MACE",
+               "icon_url": _icon("T4_2H_MACE"), "discord_id": None, "locked": False,
+               "assigned_username": None, "choice_rank": None, "is_flex": False,
+               "viewer_is_assigned": False, "viewer_choice_rank": None}]
+    event = {"id": TEST_EVENT_ID, "title": "Brawl", "mass_time_iso": "", "description": None,
+             "is_completed": False, "roster": roster, "bench": [], "signed_players": [],
+             "signed_up_discord_ids": []}
+    event.update(_mod._summarize_comp(roster))
+    caller = {"discord_id": "c1", "username": "C", "is_shotcaller": True, "has_builds": True}
+    html = _mod.templates.get_template("event.html").render(
+        user=caller, flash=None, event=event, weapons=WEAPON_CATALOG)
+    assert "Edit Team Comp" in html
+    assert f'hx-post="/event/{TEST_EVENT_ID}/comp"' in html
+    assert 'name="existing_slot_idx" value="0"' in html  # row identity for assignee carry-over
+    assert 'id="add-comp-slot"' in html and "Save Comp" in html
+    assert 'name="slot_weapon"' in html and "weapon-search" in html
+
+    member = {"discord_id": "m1", "username": "M", "is_shotcaller": False, "has_builds": True}
+    html = _mod.templates.get_template("event.html").render(
+        user=member, flash=None, event=event, weapons=WEAPON_CATALOG)
+    assert "Edit Team Comp" not in html and "/comp" not in html  # caller-only UI

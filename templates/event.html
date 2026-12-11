@@ -47,6 +47,18 @@
   .slot-card .weapon-icon{width:28px;height:28px;flex:0 0 auto}
   .slot-card .weapon-search,.slot-card select{margin:0;padding:.38rem .5rem;font-size:.92rem}
   .slot-assign{width:100%}
+  /* Retroactive comp editor (add/remove/retarget slots after creation) */
+  .comp-editor{border-top:1px solid var(--pico-muted-border-color);margin:.65rem 0 .75rem;padding-top:.6rem}
+  .comp-editor h4{margin:.1rem 0 .3rem;font-size:1rem}
+  .comp-editor p{margin:.15rem 0 .5rem}
+  #comp-slots{display:grid;gap:.4rem;margin-bottom:.5rem}
+  .comp-slot-row{position:relative;display:flex;gap:.4rem;align-items:center;border:1px solid var(--pico-muted-border-color);border-radius:.4rem;padding:.4rem;margin:0;background:var(--pico-card-background-color,var(--pico-background-color))}
+  .comp-slot-row:focus-within{z-index:20}
+  .comp-slot-row .weapon-icon{width:28px;height:28px;flex:0 0 auto}
+  .comp-slot-row .weapon-search{margin:0;padding:.38rem .5rem;font-size:.92rem}
+  .remove-comp-slot{padding:.3rem .6rem!important;margin:0!important;font-size:.85rem;width:auto;flex:0 0 auto}
+  .comp-editor-actions{display:flex;gap:.5rem;flex-wrap:wrap}
+  .comp-editor-actions button{width:auto;margin:0;padding:.4rem .8rem;font-size:.92rem}
   @media (min-width:1024px){
     body:has(.event-page) footer{display:none}
     body:has(.event-page) main.container{padding-top:.75rem;padding-bottom:.5rem}
@@ -124,6 +136,41 @@
         </form>
       </div>
 
+      {% if not event.is_completed %}
+      <div class="comp-editor">
+        <h4>Edit Team Comp</h4>
+        <p><small>Change weapons, add or remove slots after creation. Editing a slot's weapon keeps its assigned player and lock; removing a filled slot benches that player (they stay signed up); new slots start OPEN. Use Auto-Fill afterwards to fill new slots.</small></p>
+        <form id="comp-editor-form" hx-post="/event/{{ event.id }}/comp" hx-target="#roster" hx-swap="outerHTML" method="post">
+          <div id="comp-slots">
+            {% for slot in event.roster %}
+              <div class="comp-slot-row weapon-picker">
+                <img class="weapon-icon" src="{{ slot.icon_url }}" alt="{{ slot.weapon }}" width="32" height="32" onerror="this.style.display='none'">
+                <span style="position:relative;flex:1;min-width:0">
+                  <input type="text" name="slot_weapon" class="weapon-search" value="{{ slot.weapon }}" placeholder="Search weapons…" autocomplete="off" required>
+                  <span class="weapon-suggestions" hidden style="position:absolute;left:0;right:0;top:100%;z-index:1000;background:var(--pico-background-color);border:1px solid var(--pico-muted-border-color);border-radius:0.25rem;overflow:hidden;box-shadow:0 0.5rem 1rem rgba(0,0,0,0.25)"></span>
+                </span>
+                <input type="hidden" name="existing_slot_idx" value="{{ slot.slot_idx }}">
+                <button type="button" class="remove-comp-slot secondary">Remove</button>
+              </div>
+            {% else %}
+              <div class="comp-slot-row weapon-picker">
+                <img class="weapon-icon" alt="" width="32" height="32" style="display:none" onerror="this.style.display='none'">
+                <span style="position:relative;flex:1;min-width:0">
+                  <input type="text" name="slot_weapon" class="weapon-search" value="" placeholder="Search weapons…" autocomplete="off" required>
+                  <span class="weapon-suggestions" hidden style="position:absolute;left:0;right:0;top:100%;z-index:1000;background:var(--pico-background-color);border:1px solid var(--pico-muted-border-color);border-radius:0.25rem;overflow:hidden;box-shadow:0 0.5rem 1rem rgba(0,0,0,0.25)"></span>
+                </span>
+                <button type="button" class="remove-comp-slot secondary">Remove</button>
+              </div>
+            {% endfor %}
+          </div>
+          <div class="comp-editor-actions">
+            <button type="button" id="add-comp-slot" class="secondary">Add Slot</button>
+            <button type="submit">Save Comp</button>
+          </div>
+        </form>
+      </div>
+      {% endif %}
+
       <div class="slot-grid">
         {% for slot in event.roster %}
           <form class="slot-control slot-card" hx-post="/event/{{ event.id }}/slot/{{ slot.slot_idx }}" hx-target="#roster" hx-swap="outerHTML">
@@ -154,6 +201,50 @@
     </aside>
 
     {% include "partials/weapon_search_js.html" %}
+    <script>
+      // Retroactive comp editor: add/remove rows in the Save Comp form above.
+      // Existing rows carry a hidden existing_slot_idx so the server keeps
+      // that slot's assignee/lock; rows added here have none (new OPEN slot).
+      // Weapon search itself is delegated (weapon_search_js), so new rows
+      // work immediately; only the icon needs an explicit sync.
+      (function () {
+        const slotsEl = document.getElementById('comp-slots');
+        if (!slotsEl) return;
+        function compSlotRow() {
+          const div = document.createElement('div');
+          div.className = 'comp-slot-row weapon-picker';
+          const img = document.createElement('img');
+          img.className = 'weapon-icon'; img.alt = ''; img.width = 32; img.height = 32;
+          img.style.display = 'none'; img.onerror = () => { img.style.display = 'none'; };
+          const wrap = document.createElement('span');
+          wrap.style.cssText = 'position:relative;flex:1;min-width:0';
+          const input = document.createElement('input');
+          input.type = 'text'; input.name = 'slot_weapon'; input.className = 'weapon-search';
+          input.placeholder = 'Search weapons…'; input.autocomplete = 'off'; input.required = true;
+          const box = document.createElement('span');
+          box.className = 'weapon-suggestions'; box.hidden = true;
+          box.style.cssText = 'position:absolute;left:0;right:0;top:100%;z-index:1000;background:var(--pico-background-color);border:1px solid var(--pico-muted-border-color);border-radius:0.25rem;overflow:hidden;box-shadow:0 0.5rem 1rem rgba(0,0,0,0.25)';
+          wrap.appendChild(input); wrap.appendChild(box);
+          const btn = document.createElement('button');
+          btn.type = 'button'; btn.className = 'remove-comp-slot secondary'; btn.textContent = 'Remove';
+          div.appendChild(img); div.appendChild(wrap); div.appendChild(btn);
+          return div;
+        }
+        document.getElementById('add-comp-slot').addEventListener('click', () => {
+          const row = compSlotRow();
+          slotsEl.appendChild(row);
+          const input = row.querySelector('.weapon-search');
+          if (window.weaponSearch) window.weaponSearch.syncIcon(input);
+          input.focus();
+        });
+        slotsEl.addEventListener('click', (e) => {
+          if (e.target.classList.contains('remove-comp-slot') &&
+              slotsEl.querySelectorAll('.comp-slot-row').length > 1) {
+            e.target.closest('.comp-slot-row').remove();
+          }
+        });
+      })();
+    </script>
     {% endif %}
 
   </div>
