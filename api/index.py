@@ -741,8 +741,10 @@ def _parse_dt(value) -> Optional[Any]:
 
 
 # Remind when mass-up is at most this many minutes away (and still future).
-# With the */15 cron it fires on the first run inside the window (~1h before);
-# events created late (<1h before mass) are caught up on the next run.
+# With a frequent external schedule it fires on the first run inside the
+# window (~1h before); events created late (<1h before mass) are caught up
+# on the next run. (No Vercel Cron is configured: Hobby limits cron to
+# once/day and a */15 schedule fails deployment.)
 REMINDER_WITHIN_MINUTES = 65
 
 
@@ -782,13 +784,15 @@ def _reminder_content(event: Dict[str, Any], mass_dt, now) -> str:
 
 @app.get("/api/reminders")
 async def event_reminders(request: Request):
-    """Cron endpoint: ping assigned players ~1 hour before event mass-up.
+    """Reminder endpoint: ping assigned players ~1 hour before event mass-up.
 
-    Scheduler-agnostic: works with Vercel Cron (see vercel.json, */15) or a
-    free external pinger (cron-job.org, GitHub Actions) on the Hobby plan.
+    No scheduler is configured in vercel.json (Vercel Hobby limits cron to
+    once/day, so a */15 schedule fails deployment). Call this from a free
+    external pinger (cron-job.org, GitHub Actions) every ~15 minutes, or
+    manually; the reminder_sent_at stamp keeps repeat calls idempotent.
 
-    Auth: if CRON_SECRET is set, requires Authorization: Bearer <CRON_SECRET>.
-    Vercel Cron sends this automatically when CRON_SECRET env var is set.
+    Auth: if CRON_SECRET is set, requires Authorization: Bearer <CRON_SECRET>
+    (an external pinger can send that header).
 
     Idempotency: after a successful ping the event's `reminder_sent_at` is
     stamped (service-role update), so repeat cron runs never re-ping. On an

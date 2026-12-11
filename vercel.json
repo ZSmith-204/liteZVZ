@@ -1,10 +1,4 @@
 {
-  "crons": [
-    {
-      "path": "/api/reminders",
-      "schedule": "*/15 * * * *"
-    }
-  ],
   "routes": [
     { "src": "/(.*)", "dest": "/api/index.py" }
   ],

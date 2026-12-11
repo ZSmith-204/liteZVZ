@@ -103,15 +103,11 @@ Free-tier Supabase pauses after inactivity. Ping `GET /api/health` (runs a `SELE
 - **Event note**: Shot callers can add an optional note when creating an event on `/caller` ("Event Note" textarea), and edit it anytime from the caller panel on the event page ("Save Note", `POST /event/{id}/note`). It displays on the event page under the title as **Note:**. Requires the `description` column in the `events` table (included in `supabase_schema.sql`; for existing DBs run: `ALTER TABLE events ADD COLUMN description text;`).
 - **Ping message**: On the event page caller panel, the "Ping Assigned Roster" form now has an optional text field. If filled, the message is sent as a second line after the @mentions (e.g. `<@id> <@id>\nMeet at bridge gate!`).
 
-### Automatic 1-hour reminders (Vercel Cron)
+### Automatic 1-hour reminders (external scheduler only)
 
 `GET /api/reminders` pings assigned players ~1 hour before mass-up. It's scheduler-agnostic — it looks for not-yet-reminded events starting within 65 minutes and webhooks the roster (plus the event note, if any). After a successful ping it stamps `events.reminder_sent_at`, so repeat runs never double-ping; events created less than an hour before mass-up are caught up on the next run.
 
-**Vercel Cron** (`vercel.json` already defines it, runs every 15 min):
-- **Pro plan**: works out of the box (`*/15 * * * *`). Set `CRON_SECRET` in Vercel Project Settings → Environment Variables; Vercel automatically sends `Authorization: Bearer <CRON_SECRET>` to cron endpoints.
-- **Hobby plan**: Vercel limits cron to **once per day** — a `*/15` schedule will fail deployment. For Hobby, either:
-  1. **Upgrade to Pro** (per-minute cron), or
-  2. **Use an external pinger** (cron-job.org free tier, GitHub Actions scheduled workflow, etc.) to `GET https://<your-domain>/api/reminders` every 15 minutes. Remove the `crons` block from `vercel.json` before deploying on Hobby, or change it to a daily schedule.
+**No Vercel Cron is configured** — Vercel Hobby limits cron to once/day, so a `*/15 * * * *` schedule fails deployment (this is what happened on the first Hobby deploy). The endpoint is dormant until something calls it: either upgrade to Pro and re-add the `crons` block to `vercel.json`, or use a free external pinger (cron-job.org, GitHub Actions scheduled workflow, etc.) to `GET https://<your-domain>/api/reminders` every ~15 minutes.
 
 **Auth**: If `CRON_SECRET` is set, the endpoint requires `Authorization: Bearer <CRON_SECRET>`. If unset (local dev), no auth is required. For external pingers, include the header if you set the secret.
 
